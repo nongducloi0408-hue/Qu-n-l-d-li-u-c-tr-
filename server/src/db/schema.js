@@ -9,6 +9,9 @@ async function ensureColumns() {
     { name: 'workplace_address', def: "TEXT DEFAULT ''" },
     { name: 'work_permit_status', def: "TEXT DEFAULT ''" },
     { name: 'foreigner_category', def: "TEXT DEFAULT ''" },
+    { name: 'has_children', def: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'children_count', def: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'children_json', def: "TEXT NOT NULL DEFAULT '[]'" },
   ];
 
   const householdExtraCols = [
@@ -43,6 +46,7 @@ async function ensureColumns() {
   }
 
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_foreigner_cat ON residents(foreigner_category);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_has_children ON residents(has_children);');
 
   // Tự động phân loại Diện 1..4 cho các hồ sơ người nước ngoài cũ chưa có foreigner_category
   const missingCatRows = await queryAll(
@@ -167,6 +171,9 @@ export async function createSchema() {
       workplace_address TEXT DEFAULT '',
       work_permit_status TEXT DEFAULT '',
       foreigner_category TEXT DEFAULT '',
+      has_children INTEGER NOT NULL DEFAULT 0,
+      children_count INTEGER NOT NULL DEFAULT 0,
+      children_json TEXT NOT NULL DEFAULT '[]',
 
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,

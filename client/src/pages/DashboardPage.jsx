@@ -61,7 +61,9 @@ export default function DashboardPage({
     {
       label: 'Tổng nhân khẩu',
       value: kpis.totalResidents,
-      hint: `${kpis.vietnameseCount} VN • ${kpis.foreignerCount} Nước ngoài`,
+      hint: `${kpis.vietnameseCount} VN • ${kpis.foreignerCount} Nước ngoài${
+        kpis.totalChildrenWithResidents ? ` • ${kpis.totalChildrenWithResidents} trẻ ở cùng` : ''
+      }`,
       icon: Users,
       tone: 'kpi-green',
       onClick: () => onNavigateResidents({ area_id: quickArea }),

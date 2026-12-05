@@ -12,6 +12,7 @@ import {
   getTodayIso,
   inferForeignerCategory,
   normalizeDateToIso,
+  normalizeResidentChildrenPayload,
 } from '../utils/status.js';
 
 const router = express.Router();
@@ -29,6 +30,8 @@ async function queryFilteredResidents(user, query) {
     area_id = '',
     validity_status = '',
     household_id = '',
+    has_children = 'ALL',
+    child_nationality = '',
     sortBy = 'created_at',
     sortDir = 'desc',
   } = query;
@@ -65,12 +68,17 @@ async function queryFilteredResidents(user, query) {
     conditions.push('r.household_id = ?');
     params.push(Number(household_id));
   }
+  if (has_children === '1' || has_children === 'true') {
+    conditions.push('r.has_children = 1');
+  } else if (has_children === '0' || has_children === 'false') {
+    conditions.push('(r.has_children = 0 OR r.has_children IS NULL)');
+  }
   if (String(search).trim()) {
     const q = `%${String(search).trim().toLowerCase()}%`;
     conditions.push(
-      `(lower(r.full_name) LIKE ? OR lower(r.id_number) LIKE ? OR lower(r.address) LIKE ? OR lower(r.phone) LIKE ? OR lower(r.hometown) LIKE ? OR lower(r.nationality) LIKE ? OR lower(r.visa_number) LIKE ? OR lower(r.sponsor_name) LIKE ? OR lower(r.occupation) LIKE ? OR lower(r.job_position) LIKE ? OR lower(r.workplace) LIKE ? OR lower(r.workplace_address) LIKE ? OR lower(COALESCE(h.name, '')) LIKE ?)`
+      `(lower(r.full_name) LIKE ? OR lower(r.id_number) LIKE ? OR lower(r.address) LIKE ? OR lower(r.phone) LIKE ? OR lower(r.hometown) LIKE ? OR lower(r.nationality) LIKE ? OR lower(r.visa_number) LIKE ? OR lower(r.sponsor_name) LIKE ? OR lower(r.occupation) LIKE ? OR lower(r.job_position) LIKE ? OR lower(r.workplace) LIKE ? OR lower(r.workplace_address) LIKE ? OR lower(COALESCE(h.name, '')) LIKE ? OR lower(COALESCE(r.children_json, '')) LIKE ?)`
     );
-    params.push(q, q, q, q, q, q, q, q, q, q, q, q, q);
+    params.push(q, q, q, q, q, q, q, q, q, q, q, q, q, q);
   }
 
   const raw = await queryAll(
@@ -90,6 +98,17 @@ async function queryFilteredResidents(user, query) {
     } else {
       items = items.filter((r) => r.validity_status === validity_status);
     }
+  }
+
+  const cleanChildNat = String(child_nationality || '').trim();
+  if (cleanChildNat && cleanChildNat !== 'ALL') {
+    const natLower = cleanChildNat.toLowerCase();
+    items = items.filter(
+      (r) =>
+        r.has_children &&
+        Array.isArray(r.children) &&
+        r.children.some((c) => String(c.nationality || '').toLowerCase().includes(natLower))
+    );
   }
 
   const dir = String(sortDir).toLowerCase() === 'asc' ? 1 : -1;
@@ -182,6 +201,33 @@ router.get(
         { key: 'registration_date', label: 'Ngày đăng ký / Ngày đến', accessor: (r) => formatDateVi(r.registration_date) },
         { key: 'expiry_date', label: 'Ngày hết hạn cư trú', accessor: (r) => formatDateVi(r.expiry_date) },
         { key: 'validity_label', label: 'Tình trạng hạn' },
+        {
+          key: 'has_children',
+          label: 'Có trẻ em ở cùng',
+          accessor: (r) => (r.has_children ? 'Có' : 'Không'),
+        },
+        { key: 'children_count', label: 'Số trẻ em ở cùng' },
+        {
+          key: 'children',
+          label: 'Danh sách trẻ em ở cùng (Họ tên - NS/Tuổi - Giới tính - Quốc tịch - Quan hệ/Ghi chú)',
+          accessor: (r) =>
+            (r.children || [])
+              .map((c) => {
+                const agePart = [c.dob ? formatDateVi(c.dob) : '', c.age ? `${c.age} tuổi` : '']
+                  .filter(Boolean)
+                  .join(' / ');
+                return [
+                  c.full_name,
+                  agePart ? `(${agePart})` : '',
+                  c.gender || '',
+                  c.nationality ? `QT: ${c.nationality}` : '',
+                  c.relationship_note || '',
+                ]
+                  .filter(Boolean)
+                  .join(' - ');
+              })
+              .join(' | '),
+        },
       ],
       rows
     );
@@ -555,6 +601,17 @@ router.post(
             expiry_date: cleanExpiry,
           })
         : '';
+    const childNorm = normalizeResidentChildrenPayload(
+      {
+        has_children: body.has_children ?? false,
+        children_count: body.children_count ?? 0,
+        children: body.children ?? [],
+      },
+      subjectType === 'foreigner' ? String(nationality || '').trim() : 'Việt Nam'
+    );
+    if (!childNorm.ok) {
+      return res.status(400).json({ message: childNorm.message });
+    }
     const now = getNowTimestamp();
 
     const createdId = await runTransaction(async () => {
@@ -566,8 +623,9 @@ router.post(
           nationality, passport_expiry_date, visa_type, visa_number, visa_expiry_date,
           entry_date, entry_port, sponsor_name, sponsor_phone, declaration_status,
           job_position, workplace, workplace_address, work_permit_status, foreigner_category,
+          has_children, children_count, children_json,
           created_by, updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           subjectType,
           finalHouseholdId,
@@ -604,6 +662,9 @@ router.post(
           subjectType === 'foreigner' ? String(workplace_address || '').trim() : '',
           subjectType === 'foreigner' ? String(work_permit_status || '').trim() : '',
           finalForeignerCategory,
+          childNorm.hasChildren,
+          childNorm.childrenCount,
+          childNorm.childrenJson,
           req.user.id,
           req.user.id,
           now,
@@ -759,6 +820,32 @@ router.put(
             expiry_date: nextExpiry,
           })
         : '';
+
+    const hasChildrenUpdate =
+      body.has_children !== undefined ||
+      body.children_count !== undefined ||
+      body.children !== undefined;
+    let nextHasChildren = existing.has_children ?? 0;
+    let nextChildrenCount = existing.children_count ?? 0;
+    let nextChildrenJson = existing.children_json ?? '[]';
+    if (hasChildrenUpdate) {
+      const childNorm = normalizeResidentChildrenPayload(
+        {
+          has_children: body.has_children ?? Boolean(existing.has_children),
+          children_count: body.children_count ?? existing.children_count,
+          children: body.children ?? [],
+        },
+        subjectType === 'foreigner'
+          ? String(body.nationality ?? existing.nationality ?? '').trim()
+          : 'Việt Nam'
+      );
+      if (!childNorm.ok) {
+        return res.status(400).json({ message: childNorm.message });
+      }
+      nextHasChildren = childNorm.hasChildren;
+      nextChildrenCount = childNorm.childrenCount;
+      nextChildrenJson = childNorm.childrenJson;
+    }
     const now = getNowTimestamp();
 
     await runTransaction(async () => {
@@ -771,6 +858,7 @@ router.put(
           nationality = ?, passport_expiry_date = ?, visa_type = ?, visa_number = ?, visa_expiry_date = ?,
           entry_date = ?, entry_port = ?, sponsor_name = ?, sponsor_phone = ?, declaration_status = ?,
           job_position = ?, workplace = ?, workplace_address = ?, work_permit_status = ?, foreigner_category = ?,
+          has_children = ?, children_count = ?, children_json = ?,
           updated_by = ?, updated_at = ?
          WHERE id = ?`,
         [
@@ -811,6 +899,9 @@ router.put(
           subjectType === 'foreigner' ? String(body.workplace_address ?? existing.workplace_address ?? '').trim() : '',
           subjectType === 'foreigner' ? String(body.work_permit_status ?? existing.work_permit_status ?? '').trim() : '',
           nextForeignerCategory,
+          nextHasChildren,
+          nextChildrenCount,
+          nextChildrenJson,
           req.user.id,
           now,
           existing.id,

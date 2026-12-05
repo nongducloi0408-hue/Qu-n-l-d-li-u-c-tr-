@@ -52,6 +52,11 @@ router.get(
       totalHouseholds: Number(hhRow?.total || 0),
       householdsWithChildren: Number(hhRow?.with_children || 0),
       totalChildrenInHouseholds: Number(hhRow?.total_children || 0),
+      residentsWithChildren: activeResidents.filter((r) => Boolean(r.has_children)).length,
+      totalChildrenWithResidents: activeResidents.reduce(
+        (acc, r) => acc + (r.has_children ? Number(r.children_count || r.children?.length || 0) : 0),
+        0
+      ),
       vietnameseCount: vnResidents.length,
       vnPermanentCount: vnResidents.filter((r) => r.residence_type === 'Thường trú').length,
       vnTemporaryCount: vnResidents.filter((r) => r.residence_type === 'Tạm trú').length,

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Menu, RefreshCw, Search } from 'lucide-react';
+import UnitEmblem from './UnitEmblem.jsx';
 import { getEditableAreas } from '../utils/format.js';
 
 export default function TopBar({
@@ -33,9 +34,12 @@ export default function TopBar({
         </button>
 
         <div className="topbar-unit-banner">
-          <span className="topbar-unit-l1">CÔNG AN TỈNH THÁI NGUYÊN</span>
-          <span className="topbar-unit-l2">CÔNG AN PHƯỜNG QUYẾT THẮNG</span>
-          <span className="topbar-unit-sub">Hệ thống Quản lý Cư trú</span>
+          <UnitEmblem size={36} />
+          <div className="topbar-unit-text">
+            <span className="topbar-unit-l1">CÔNG AN TỈNH THÁI NGUYÊN</span>
+            <span className="topbar-unit-l2">CÔNG AN PHƯỜNG QUYẾT THẮNG</span>
+            <span className="topbar-unit-sub">Hệ thống Quản lý Cư trú</span>
+          </div>
         </div>
 
         <form className="topbar-search-form" onSubmit={handleSubmit}>

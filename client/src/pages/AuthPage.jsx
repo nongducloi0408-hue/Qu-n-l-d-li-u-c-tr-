@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Lock, LogIn, Shield, UserPlus } from 'lucide-react';
+import { CheckCircle2, Lock, LogIn, UserPlus } from 'lucide-react';
+import UnitEmblem from '../components/UnitEmblem.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function AuthPage() {
@@ -62,10 +63,8 @@ export default function AuthPage() {
       <div className="auth-container">
         <div className="auth-hero">
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
-              <div className="brand-mark">
-                <Shield size={24} />
-              </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 20 }}>
+              <UnitEmblem size={54} />
               <div>
                 <div style={{ fontSize: 12, fontWeight: 700, color: '#FBC02D', letterSpacing: '0.04em' }}>
                   CÔNG AN TỈNH THÁI NGUYÊN

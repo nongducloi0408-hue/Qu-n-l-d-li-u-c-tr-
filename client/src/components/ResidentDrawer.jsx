@@ -504,6 +504,65 @@ export default function ResidentDrawer({
                 </div>
               )}
 
+              <div
+                className="card"
+                style={{ padding: 14, marginBottom: 16, background: '#f8fbf8', borderColor: '#d9e4d9' }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    marginBottom: resident.has_children && resident.children?.length ? 10 : 0,
+                  }}
+                >
+                  <strong style={{ color: '#1B5E20', fontSize: 13.5 }}>Trẻ em ở cùng</strong>
+                  {resident.has_children ? (
+                    <span className="badge badge-valid">
+                      Có {resident.children_count || resident.children?.length || 0} trẻ em ở cùng
+                    </span>
+                  ) : (
+                    <span className="badge badge-neutral">Không có trẻ em ở cùng</span>
+                  )}
+                </div>
+
+                {resident.has_children && resident.children && resident.children.length > 0 ? (
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>STT</th>
+                          <th>Họ tên trẻ em</th>
+                          <th>Ngày sinh / Tuổi</th>
+                          <th>Giới tính</th>
+                          <th>Quốc tịch</th>
+                          <th>Quan hệ / Ghi chú</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {resident.children.map((c, idx) => (
+                          <tr key={idx}>
+                            <td>{idx + 1}</td>
+                            <td style={{ fontWeight: 600, color: '#1B5E20' }}>{c.full_name}</td>
+                            <td>
+                              {c.dob ? formatDate(c.dob) : '—'}
+                              {c.age !== undefined && c.age !== '' ? ` (${c.age} tuổi)` : ''}
+                            </td>
+                            <td>{c.gender || '—'}</td>
+                            <td>
+                              <span className="badge badge-type">{c.nationality || 'Chưa rõ'}</span>
+                            </td>
+                            <td>{c.relationship_note || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
+              </div>
+
               <h4 style={{ margin: '0 0 8px', color: '#1B5E20', fontSize: 14 }}>
                 Dòng thời gian biến động cư trú ({events.length})
               </h4>

@@ -270,11 +270,95 @@ export function computeValidity(resident) {
   };
 }
 
+export function parseChildrenJson(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function normalizeResidentChildrenPayload(
+  { has_children, children_count, children } = {},
+  defaultNationality = ''
+) {
+  const hasFlag =
+    has_children === true || has_children === 1 || has_children === '1' || has_children === 'true';
+  if (!hasFlag) {
+    return { ok: true, hasChildren: 0, childrenCount: 0, childrenJson: '[]' };
+  }
+
+  const rawList = Array.isArray(children) ? children : [];
+  const normalized = [];
+
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i] || {};
+    const fullName = String(item.full_name || '').trim();
+    const rawDob = String(item.dob || '').trim();
+    const rawAge = item.age !== undefined && item.age !== null ? String(item.age).trim() : '';
+    const gender = String(item.gender || 'Nam').trim() || 'Nam';
+    const nationality = String(item.nationality || '').trim();
+    const relationshipNote = String(item.relationship_note || '').trim();
+
+    if (!fullName && !rawDob && !rawAge && !nationality && !relationshipNote) {
+      continue;
+    }
+    if (!fullName) {
+      return { ok: false, message: `Vui lòng nhập họ tên cho trẻ em ở cùng thứ ${i + 1}.` };
+    }
+
+    let cleanDob = '';
+    if (rawDob) {
+      cleanDob = normalizeDateToIso(rawDob);
+      if (!cleanDob) {
+        return {
+          ok: false,
+          message: `Ngày sinh của trẻ "${fullName}" không hợp lệ (định dạng dd/mm/yyyy).`,
+        };
+      }
+    }
+
+    let resolvedAge = rawAge;
+    if (!resolvedAge && cleanDob) {
+      const calc = calculateAge(cleanDob);
+      if (calc !== null) resolvedAge = String(calc);
+    }
+
+    normalized.push({
+      full_name: fullName,
+      dob: cleanDob,
+      age: resolvedAge,
+      gender,
+      nationality: nationality || String(defaultNationality || '').trim(),
+      relationship_note: relationshipNote,
+    });
+  }
+
+  const explicitCount = Number(children_count || 0);
+  const finalCount = Math.max(
+    normalized.length,
+    Number.isFinite(explicitCount) && explicitCount > 0 ? explicitCount : 0
+  );
+
+  return {
+    ok: true,
+    hasChildren: 1,
+    childrenCount: finalCount,
+    childrenJson: JSON.stringify(normalized),
+  };
+}
+
 export function enrichResident(row) {
   const validity = computeValidity(row);
+  const children = parseChildrenJson(row.children_json);
   return {
     ...row,
     area: row.area_name ?? row.area ?? '',
+    has_children: Boolean(row.has_children),
+    children_count: Number(row.children_count || children.length || 0),
+    children,
     ...validity,
     age: calculateAge(row.dob),
   };

@@ -43,6 +43,19 @@ export function addDaysToIso(baseIso, days) {
   return `${y}-${m}-${d}`;
 }
 
+export function calcAgeFromIso(dobIso) {
+  if (!dobIso) return '';
+  const d = new Date(`${String(dobIso).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  const m = now.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) {
+    age--;
+  }
+  return age >= 0 ? String(age) : '';
+}
+
 export function hasPerm(user, perm) {
   if (!user) return false;
   if (user.isAdmin) return true;

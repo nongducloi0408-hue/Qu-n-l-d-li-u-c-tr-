@@ -27,6 +27,8 @@ const DEFAULT_RESIDENT_FILTERS = {
   residence_status: 'ALL',
   area_id: 'ALL',
   validity_status: 'ALL',
+  has_children: 'ALL',
+  child_nationality: '',
   sortBy: 'created_at',
   sortDir: 'desc',
   page: 1,

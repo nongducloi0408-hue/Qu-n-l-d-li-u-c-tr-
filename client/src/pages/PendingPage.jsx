@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Clock, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
+import UnitEmblem from '../components/UnitEmblem.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function PendingPage() {
@@ -20,10 +21,24 @@ export default function PendingPage() {
         className="card"
         style={{ maxWidth: 540, width: '100%', padding: 30, textAlign: 'center', boxShadow: 'var(--shadow-lg)' }}
       >
-        <div style={{ marginBottom: 16, borderBottom: '1px solid #d9e4d9', paddingBottom: 12 }}>
-          <div style={{ fontSize: 11.5, fontWeight: 700, color: '#F57F17' }}>CÔNG AN TỈNH THÁI NGUYÊN</div>
-          <div style={{ fontSize: 15, fontWeight: 800, color: '#1B5E20' }}>CÔNG AN PHƯỜNG QUYẾT THẮNG</div>
-          <div style={{ fontSize: 12, color: '#647868' }}>Hệ thống Quản lý Cư trú</div>
+        <div
+          style={{
+            marginBottom: 16,
+            borderBottom: '1px solid #d9e4d9',
+            paddingBottom: 12,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 12,
+            textAlign: 'left',
+          }}
+        >
+          <UnitEmblem size={46} />
+          <div>
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: '#F57F17' }}>CÔNG AN TỈNH THÁI NGUYÊN</div>
+            <div style={{ fontSize: 15, fontWeight: 800, color: '#1B5E20' }}>CÔNG AN PHƯỜNG QUYẾT THẮNG</div>
+            <div style={{ fontSize: 12, color: '#647868' }}>Hệ thống Quản lý Cư trú</div>
+          </div>
         </div>
 
         <div

@@ -138,6 +138,9 @@ model Resident {
   workplaceAddress   String           @default("") @map("workplace_address")
   workPermitStatus   String           @default("") @map("work_permit_status")
   foreignerCategory  String           @default("") @map("foreigner_category")
+  hasChildren        Int              @default(0) @map("has_children")
+  childrenCount      Int              @default(0) @map("children_count")
+  childrenJson       String           @default("[]") @map("children_json")
 
   createdBy          Int?             @map("created_by")
   updatedBy          Int?             @map("updated_by")

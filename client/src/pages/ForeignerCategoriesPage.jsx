@@ -28,6 +28,8 @@ export default function ForeignerCategoriesPage({
     work_permit_status: 'ALL',
     area_id: 'ALL',
     validity_status: 'ALL',
+    has_children: 'ALL',
+    child_nationality: '',
     sortBy: 'created_at',
     sortDir: 'desc',
     page: 1,
@@ -338,6 +340,30 @@ export default function ForeignerCategoriesPage({
           </select>
         </div>
 
+        <div className="filter-group">
+          <label className="filter-label">Trẻ em ở cùng</label>
+          <select
+            className="select"
+            value={filters.has_children}
+            onChange={(e) => updateFilter({ has_children: e.target.value })}
+          >
+            <option value="ALL">Tất cả hồ sơ</option>
+            <option value="1">Có trẻ em ở cùng</option>
+            <option value="0">Không có trẻ em ở cùng</option>
+          </select>
+        </div>
+
+        <div className="filter-group">
+          <label className="filter-label">Quốc tịch trẻ em</label>
+          <input
+            className="input"
+            style={{ width: 150 }}
+            placeholder="VD: Việt Nam, Hàn..."
+            value={filters.child_nationality}
+            onChange={(e) => updateFilter({ child_nationality: e.target.value })}
+          />
+        </div>
+
         <div style={{ alignSelf: 'flex-end' }}>
           <button
             type="button"
@@ -350,6 +376,8 @@ export default function ForeignerCategoriesPage({
                 work_permit_status: 'ALL',
                 area_id: 'ALL',
                 validity_status: 'ALL',
+                has_children: 'ALL',
+                child_nationality: '',
                 sortBy: 'created_at',
                 sortDir: 'desc',
                 page: 1,
@@ -408,6 +436,7 @@ export default function ForeignerCategoriesPage({
                 <th>Nghề nghiệp / Nơi làm việc</th>
                 <th>GPLĐ</th>
                 <th>Địa bàn / Bảo lãnh</th>
+                <th>Trẻ em ở cùng</th>
                 <th>Mốc hạn</th>
                 <th>Trạng thái</th>
               </tr>
@@ -415,13 +444,13 @@ export default function ForeignerCategoriesPage({
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 9 : 8} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 10 : 9} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
                     Đang tải danh sách phân loại 04 diện...
                   </td>
                 </tr>
               ) : data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 9 : 8} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 10 : 9} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
                     Chưa có hồ sơ người nước ngoài thuộc diện đang lọc.
                   </td>
                 </tr>
@@ -485,6 +514,25 @@ export default function ForeignerCategoriesPage({
                       <div style={{ fontSize: 11.5, color: '#647868' }}>
                         {r.sponsor_name || r.household_name || r.address}
                       </div>
+                    </td>
+                    <td>
+                      {r.has_children ? (
+                        <div>
+                          <span className="badge badge-valid">
+                            Có ({r.children_count || r.children?.length || 0})
+                          </span>
+                          {r.children && r.children.length > 0 ? (
+                            <div style={{ fontSize: 11, color: '#546858', marginTop: 2 }}>
+                              QT:{' '}
+                              {Array.from(
+                                new Set(r.children.map((c) => c.nationality).filter(Boolean))
+                              ).join(', ') || 'Chưa rõ'}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <span className="badge badge-neutral">Không</span>
+                      )}
                     </td>
                     <td>
                       <span className={getValidityBadgeClass(r.validity_status)}>{r.validity_label}</span>

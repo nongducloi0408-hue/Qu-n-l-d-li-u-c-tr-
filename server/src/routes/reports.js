@@ -159,6 +159,58 @@ async function buildReportData(user, query) {
   }
   const byNationality = Array.from(nationalityMap.values()).sort((a, b) => b.total - a.total);
 
+  // 6b. Thống kê Trẻ em ở cùng theo Quốc tịch (từ hồ sơ nhân khẩu)
+  const childNatMap = new Map();
+  let residentsWithChildren = 0;
+  let totalChildrenWithResidents = 0;
+  for (const r of activeResidents) {
+    if (!r.has_children) continue;
+    residentsWithChildren += 1;
+    const kids = Array.isArray(r.children) ? r.children : [];
+    const countForParent = Math.max(Number(r.children_count || 0), kids.length);
+    totalChildrenWithResidents += countForParent;
+    if (kids.length === 0) {
+      const nat = r.subject_type === 'vietnamese' ? 'Việt Nam' : r.nationality || 'Chưa rõ';
+      const cur = childNatMap.get(nat) || {
+        nationality: nat,
+        children_count: 0,
+        parent_residents: 0,
+        vietnamese_parents: 0,
+        foreigner_parents: 0,
+      };
+      cur.children_count += countForParent;
+      cur.parent_residents += 1;
+      if (r.subject_type === 'foreigner') cur.foreigner_parents += 1;
+      else cur.vietnamese_parents += 1;
+      childNatMap.set(nat, cur);
+    } else {
+      const parentCountedForNat = new Set();
+      for (const c of kids) {
+        const nat =
+          String(c.nationality || '').trim() ||
+          (r.subject_type === 'vietnamese' ? 'Việt Nam' : r.nationality || 'Chưa rõ');
+        const cur = childNatMap.get(nat) || {
+          nationality: nat,
+          children_count: 0,
+          parent_residents: 0,
+          vietnamese_parents: 0,
+          foreigner_parents: 0,
+        };
+        cur.children_count += 1;
+        if (!parentCountedForNat.has(nat)) {
+          cur.parent_residents += 1;
+          if (r.subject_type === 'foreigner') cur.foreigner_parents += 1;
+          else cur.vietnamese_parents += 1;
+          parentCountedForNat.add(nat);
+        }
+        childNatMap.set(nat, cur);
+      }
+    }
+  }
+  const byChildNationality = Array.from(childNatMap.values()).sort(
+    (a, b) => b.children_count - a.children_count
+  );
+
   // 5. Cơ cấu độ tuổi & giới tính
   const ageGroups = [
     { key: '0-14', label: 'Trẻ em (0 - 14 tuổi)', min: 0, max: 14 },
@@ -191,6 +243,8 @@ async function buildReportData(user, query) {
       totalHouseholds: households.length,
       householdsWithChildren: households.filter((h) => Boolean(h.has_children)).length,
       totalChildrenInHouseholds: households.reduce((acc, h) => acc + Number(h.children_count || 0), 0),
+      residentsWithChildren,
+      totalChildrenWithResidents,
       totalActiveResidents: activeResidents.length,
       totalVietnamese: activeResidents.filter((r) => r.subject_type === 'vietnamese').length,
       totalForeigners: activeResidents.filter((r) => r.subject_type === 'foreigner').length,
@@ -205,6 +259,7 @@ async function buildReportData(user, query) {
     byTypeAndValidity,
     byForeignerCategory,
     byNationality,
+    byChildNationality,
     byAgeAndGender,
     byEventType,
     generatedAt: new Date().toISOString(),

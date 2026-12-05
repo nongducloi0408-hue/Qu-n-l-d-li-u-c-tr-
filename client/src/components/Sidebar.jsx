@@ -7,9 +7,9 @@ import {
   History,
   FileBarChart2,
   ShieldCheck,
-  Shield,
   LogOut,
 } from 'lucide-react';
+import UnitEmblem from './UnitEmblem.jsx';
 import { hasPerm } from '../utils/format.js';
 
 export default function Sidebar({
@@ -58,9 +58,7 @@ export default function Sidebar({
       <div className={`mobile-backdrop ${mobileOpen ? 'open' : ''}`} onClick={onCloseMobile} />
       <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
         <div className="sidebar-header">
-          <div className="brand-mark">
-            <Shield size={22} />
-          </div>
+          <UnitEmblem size={44} style={{ marginTop: 2 }} />
           <div>
             <div className="unit-line-1">CÔNG AN TỈNH THÁI NGUYÊN</div>
             <div className="unit-line-2">CÔNG AN PHƯỜNG QUYẾT THẮNG</div>

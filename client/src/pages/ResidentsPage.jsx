@@ -95,6 +95,8 @@ export default function ResidentsPage({
       residence_status: 'ALL',
       area_id: 'ALL',
       validity_status: 'ALL',
+      has_children: 'ALL',
+      child_nationality: '',
       sortBy: 'created_at',
       sortDir: 'desc',
       page: 1,
@@ -354,6 +356,30 @@ export default function ResidentsPage({
           </select>
         </div>
 
+        <div className="filter-group">
+          <label className="filter-label">Trẻ em ở cùng</label>
+          <select
+            className="select"
+            value={filters.has_children || 'ALL'}
+            onChange={(e) => updateFilter({ has_children: e.target.value })}
+          >
+            <option value="ALL">Tất cả hồ sơ</option>
+            <option value="1">Có trẻ em ở cùng</option>
+            <option value="0">Không có trẻ em ở cùng</option>
+          </select>
+        </div>
+
+        <div className="filter-group">
+          <label className="filter-label">Quốc tịch trẻ em</label>
+          <input
+            className="input"
+            style={{ width: 155 }}
+            placeholder="VD: Việt Nam, Hàn..."
+            value={filters.child_nationality || ''}
+            onChange={(e) => updateFilter({ child_nationality: e.target.value })}
+          />
+        </div>
+
         <div style={{ alignSelf: 'flex-end' }}>
           <button type="button" className="btn btn-secondary" onClick={handleReset} title="Xóa bộ lọc">
             <RotateCcw size={15} /> Đặt lại
@@ -416,6 +442,7 @@ export default function ResidentsPage({
                 <th className="sortable" onClick={() => toggleSort('area')}>
                   Địa bàn / Cơ sở <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
                 </th>
+                <th>Trẻ em ở cùng</th>
                 <th className="sortable" onClick={() => toggleSort('nearest_expiry_date')}>
                   Mốc hạn gần nhất <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
                 </th>
@@ -428,13 +455,13 @@ export default function ResidentsPage({
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 9 : 8} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 10 : 9} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
                     Đang tải danh sách nhân khẩu...
                   </td>
                 </tr>
               ) : data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 9 : 8} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 10 : 9} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
                     Không tìm thấy nhân khẩu phù hợp với điều kiện lọc.
                   </td>
                 </tr>
@@ -490,6 +517,25 @@ export default function ResidentsPage({
                         <div style={{ fontSize: 11.5, color: '#647868' }}>
                           {r.household_name || r.address}
                         </div>
+                      </td>
+                      <td>
+                        {r.has_children ? (
+                          <div>
+                            <span className="badge badge-valid">
+                              Có ({r.children_count || r.children?.length || 0})
+                            </span>
+                            {r.children && r.children.length > 0 ? (
+                              <div style={{ fontSize: 11, color: '#546858', marginTop: 2 }}>
+                                QT:{' '}
+                                {Array.from(
+                                  new Set(r.children.map((c) => c.nationality).filter(Boolean))
+                                ).join(', ') || 'Chưa rõ'}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <span className="badge badge-neutral">Không</span>
+                        )}
                       </td>
                       <td>
                         <div>{r.nearest_expiry_date ? formatDate(r.nearest_expiry_date) : 'Không thời hạn'}</div>

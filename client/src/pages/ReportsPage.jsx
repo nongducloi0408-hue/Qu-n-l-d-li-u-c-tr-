@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, Printer } from 'lucide-react';
 import { apiRequest, downloadCsv } from '../api/client.js';
+import UnitEmblem from '../components/UnitEmblem.jsx';
 import { SUBJECT_TYPES } from '../utils/constants.js';
 import { formatDateTime, getEditableAreas, hasPerm } from '../utils/format.js';
 
@@ -57,15 +58,18 @@ export default function ReportsPage({ user, areas = [], syncVersion }) {
     <div>
       {/* Đầu đề trang trọng chỉ hiển thị khi In báo cáo */}
       <div className="print-only-header">
-        <div>
-          <div style={{ fontSize: 12, fontWeight: 700, color: '#1B5E20' }}>
-            CÔNG AN TỈNH THÁI NGUYÊN
-          </div>
-          <div style={{ fontSize: 15, fontWeight: 800, color: '#1B5E20', textDecoration: 'underline' }}>
-            CÔNG AN PHƯỜNG QUYẾT THẮNG
-          </div>
-          <div style={{ fontSize: 11.5, color: '#415545', marginTop: 4 }}>
-            Hệ thống Quản lý Cư trú — Báo cáo tổng hợp số liệu
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <UnitEmblem size={50} />
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: '#1B5E20' }}>
+              CÔNG AN TỈNH THÁI NGUYÊN
+            </div>
+            <div style={{ fontSize: 15, fontWeight: 800, color: '#1B5E20', textDecoration: 'underline' }}>
+              CÔNG AN PHƯỜNG QUYẾT THẮNG
+            </div>
+            <div style={{ fontSize: 11.5, color: '#415545', marginTop: 4 }}>
+              Hệ thống Quản lý Cư trú — Báo cáo tổng hợp số liệu
+            </div>
           </div>
         </div>
         <div style={{ textAlign: 'right', fontSize: 12 }}>
@@ -141,6 +145,8 @@ export default function ReportsPage({ user, areas = [], syncVersion }) {
                 <strong>Tổng hộ / cơ sở:</strong> {data.summary.totalHouseholds} •{' '}
                 <strong>Hộ có trẻ em ở cùng:</strong> {data.summary.householdsWithChildren || 0} (
                 {data.summary.totalChildrenInHouseholds || 0} trẻ em) •{' '}
+                <strong>Nhân khẩu có trẻ em ở cùng:</strong> {data.summary.residentsWithChildren || 0} (
+                {data.summary.totalChildrenWithResidents || 0} trẻ em) •{' '}
                 <strong>Đang quản lý:</strong> {data.summary.totalActiveResidents} (
                 {data.summary.totalVietnamese} VN / {data.summary.totalForeigners} NNN) •{' '}
                 <strong>Đã chuyển đi:</strong> {data.summary.totalDeparted} •{' '}
@@ -375,6 +381,46 @@ export default function ReportsPage({ user, areas = [], syncVersion }) {
                       </td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-header">
+              <h2 className="card-title">3c. Thống kê Trẻ em ở cùng trong Hồ sơ cư trú theo Quốc tịch</h2>
+            </div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Quốc tịch trẻ em</th>
+                    <th>Tổng số trẻ em ở cùng</th>
+                    <th>Số hồ sơ có trẻ em</th>
+                    <th>Thuộc Công dân VN</th>
+                    <th>Thuộc Người nước ngoài</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(data.byChildNationality || []).length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', padding: 18, color: '#647868' }}>
+                        Chưa có dữ liệu trẻ em ở cùng trong hồ sơ cư trú.
+                      </td>
+                    </tr>
+                  ) : (
+                    (data.byChildNationality || []).map((row) => (
+                      <tr key={row.nationality}>
+                        <td style={{ fontWeight: 700, color: '#1B5E20' }}>{row.nationality}</td>
+                        <td>
+                          <span className="badge badge-valid">{row.children_count}</span>
+                        </td>
+                        <td style={{ fontWeight: 700 }}>{row.parent_residents}</td>
+                        <td>{row.vietnamese_parents}</td>
+                        <td>{row.foreigner_parents}</td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
 import Modal from './Modal.jsx';
 import DateInput from './DateInput.jsx';
 import { apiRequest } from '../api/client.js';
@@ -13,7 +14,7 @@ import {
   VISA_TYPES,
   WORK_PERMIT_STATUSES,
 } from '../utils/constants.js';
-import { addDaysToIso, getEditableAreas, getTodayIso } from '../utils/format.js';
+import { addDaysToIso, calcAgeFromIso, getEditableAreas, getTodayIso } from '../utils/format.js';
 
 export default function ResidentFormModal({
   user,
@@ -78,6 +79,19 @@ export default function ResidentFormModal({
     workplace_address: resident?.workplace_address ?? '',
     work_permit_status: resident?.work_permit_status ?? '',
     foreigner_category: resident?.foreigner_category || defaultForeignerCategory || 'Diện 4',
+
+    // Trẻ em ở cùng (áp dụng cho cả VN và Người nước ngoài)
+    has_children: Boolean(resident?.has_children),
+    children_count:
+      resident?.children_count ?? (Array.isArray(resident?.children) ? resident.children.length : 0),
+    children: (Array.isArray(resident?.children) ? resident.children : []).map((c) => ({
+      full_name: c.full_name || '',
+      dob: c.dob || '',
+      age: c.age ?? '',
+      gender: c.gender || 'Nam',
+      nationality: c.nationality || '',
+      relationship_note: c.relationship_note || '',
+    })),
   });
   const [categoryTouched, setCategoryTouched] = useState(Boolean(resident?.foreigner_category || defaultForeignerCategory));
 
@@ -85,6 +99,81 @@ export default function ResidentFormModal({
   const [error, setError] = useState('');
 
   const isForeigner = form.subject_type === 'foreigner';
+
+  const makeBlankChild = (subjectType, parentNationality) => ({
+    full_name: '',
+    dob: '',
+    age: '',
+    gender: 'Nam',
+    nationality: subjectType === 'foreigner' ? parentNationality || '' : 'Việt Nam',
+    relationship_note: 'Con',
+  });
+
+  const handleToggleChildren = (hasKids) => {
+    setForm((prev) => {
+      if (!hasKids) {
+        return { ...prev, has_children: false, children_count: 0, children: [] };
+      }
+      const nextList =
+        prev.children.length > 0
+          ? prev.children
+          : [makeBlankChild(prev.subject_type, prev.nationality)];
+      return {
+        ...prev,
+        has_children: true,
+        children_count: Math.max(1, Number(prev.children_count || 0), nextList.length),
+        children: nextList,
+      };
+    });
+  };
+
+  const handleChildrenCountChange = (val) => {
+    const num = Math.max(0, Math.min(30, Number(val || 0)));
+    setForm((prev) => {
+      const nextList = [...prev.children];
+      while (nextList.length < num) {
+        nextList.push(makeBlankChild(prev.subject_type, prev.nationality));
+      }
+      if (nextList.length > num && num > 0) {
+        nextList.length = num;
+      }
+      return {
+        ...prev,
+        children_count: num,
+        children: nextList,
+      };
+    });
+  };
+
+  const updateChildRow = (idx, patch) => {
+    setForm((prev) => ({
+      ...prev,
+      children: prev.children.map((c, i) => (i === idx ? { ...c, ...patch } : c)),
+    }));
+  };
+
+  const addChildRow = () => {
+    setForm((prev) => {
+      const next = [...prev.children, makeBlankChild(prev.subject_type, prev.nationality)];
+      return {
+        ...prev,
+        has_children: true,
+        children_count: Math.max(next.length, Number(prev.children_count || 0)),
+        children: next,
+      };
+    });
+  };
+
+  const removeChildRow = (idx) => {
+    setForm((prev) => {
+      const next = prev.children.filter((_, i) => i !== idx);
+      return {
+        ...prev,
+        children: next,
+        children_count: next.length,
+      };
+    });
+  };
 
   useEffect(() => {
     if (!isEdit && form.residence_type === 'Thường trú' && !isForeigner) {
@@ -138,6 +227,11 @@ export default function ResidentFormModal({
         passport_expiry_date: form.passport_expiry_date || null,
         visa_expiry_date: form.visa_expiry_date || null,
         entry_date: form.entry_date || null,
+        has_children: Boolean(form.has_children),
+        children_count: form.has_children
+          ? Number(form.children_count || form.children.length || 0)
+          : 0,
+        children: form.has_children ? form.children : [],
       };
       if (isEdit) {
         await apiRequest(`/residents/${resident.id}`, { method: 'PUT', body: payload });
@@ -740,6 +834,168 @@ export default function ResidentFormModal({
             </div>
           </>
         )}
+
+        <div
+          className="form-field full"
+          style={{
+            background: '#f8fbf8',
+            border: '1px solid #cfe0cf',
+            borderRadius: 10,
+            padding: 14,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+            }}
+          >
+            <label className="form-label" style={{ margin: 0, fontSize: 13.5, color: '#1B5E20' }}>
+              Trẻ em ở cùng (kèm Quốc tịch)
+            </label>
+            <div className="tab-pills">
+              <button
+                type="button"
+                className={`tab-pill ${!form.has_children ? 'active' : ''}`}
+                onClick={() => handleToggleChildren(false)}
+              >
+                Không có trẻ em ở cùng
+              </button>
+              <button
+                type="button"
+                className={`tab-pill ${form.has_children ? 'active' : ''}`}
+                onClick={() => handleToggleChildren(true)}
+              >
+                Có trẻ em ở cùng
+              </button>
+            </div>
+          </div>
+
+          {form.has_children ? (
+            <div style={{ marginTop: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'flex-end', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
+                <div style={{ width: 170 }}>
+                  <label className="form-label">Số lượng trẻ em</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    className="input"
+                    value={form.children_count}
+                    onChange={(e) => handleChildrenCountChange(e.target.value)}
+                  />
+                </div>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={addChildRow}>
+                  <Plus size={14} /> Thêm trẻ em
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {form.children.map((child, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      background: '#ffffff',
+                      border: '1px solid #d9e4d9',
+                      borderRadius: 8,
+                      padding: 10,
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                      gap: 8,
+                      alignItems: 'end',
+                    }}
+                  >
+                    <div>
+                      <label className="form-label" style={{ fontSize: 11.5 }}>
+                        Họ tên trẻ em #{idx + 1} *
+                      </label>
+                      <input
+                        className="input"
+                        value={child.full_name}
+                        onChange={(e) => updateChildRow(idx, { full_name: e.target.value })}
+                        placeholder="Họ và tên trẻ em..."
+                      />
+                    </div>
+                    <div>
+                      <label className="form-label" style={{ fontSize: 11.5 }}>
+                        Ngày sinh (dd/mm/yyyy)
+                      </label>
+                      <DateInput
+                        value={child.dob}
+                        onChange={(iso) =>
+                          updateChildRow(idx, {
+                            dob: iso,
+                            age: iso ? calcAgeFromIso(iso) : child.age,
+                          })
+                        }
+                      />
+                    </div>
+                    <div style={{ maxWidth: 95 }}>
+                      <label className="form-label" style={{ fontSize: 11.5 }}>
+                        Tuổi
+                      </label>
+                      <input
+                        className="input"
+                        value={child.age}
+                        onChange={(e) => updateChildRow(idx, { age: e.target.value })}
+                        placeholder="VD: 6"
+                      />
+                    </div>
+                    <div>
+                      <label className="form-label" style={{ fontSize: 11.5 }}>
+                        Giới tính
+                      </label>
+                      <select
+                        className="select"
+                        value={child.gender}
+                        onChange={(e) => updateChildRow(idx, { gender: e.target.value })}
+                      >
+                        <option value="Nam">Nam</option>
+                        <option value="Nữ">Nữ</option>
+                        <option value="Khác">Khác</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="form-label" style={{ fontSize: 11.5 }}>
+                        Quốc tịch trẻ em *
+                      </label>
+                      <input
+                        className="input"
+                        value={child.nationality}
+                        onChange={(e) => updateChildRow(idx, { nationality: e.target.value })}
+                        placeholder="VD: Việt Nam, Hàn Quốc..."
+                      />
+                    </div>
+                    <div>
+                      <label className="form-label" style={{ fontSize: 11.5 }}>
+                        Quan hệ / Ghi chú
+                      </label>
+                      <input
+                        className="input"
+                        value={child.relationship_note}
+                        onChange={(e) => updateChildRow(idx, { relationship_note: e.target.value })}
+                        placeholder="Con ruột, cháu..."
+                      />
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-icon"
+                        onClick={() => removeChildRow(idx)}
+                        title="Xóa trẻ em này"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
 
         <div className="form-field full">
           <label className="form-label">Ghi chú hành chính</label>
