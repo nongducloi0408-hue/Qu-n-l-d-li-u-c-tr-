@@ -98,9 +98,14 @@ export function inferForeignerCategory({
 
 export const HOUSEHOLD_TYPES = [
   'Hộ gia đình',
+  'Chung cư',
+  'Căn hộ cho thuê',
   'Nhà trọ / Cho thuê',
-  'Cơ sở lưu trú / Khách sạn',
-  'Ký túc xá / Tập thể',
+  'Khách sạn',
+  'Nhà nghỉ',
+  'Ký túc xá',
+  'Bệnh viện',
+  'Cơ sở lưu trú khác',
 ];
 
 export const EVENT_TYPES = [

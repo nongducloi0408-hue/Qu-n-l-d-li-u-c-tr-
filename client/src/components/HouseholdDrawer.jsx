@@ -114,6 +114,16 @@ export default function HouseholdDrawer({
                     {hh.capacity ? ` / ${hh.capacity} người` : ' người'}
                   </div>
                 </div>
+                <div>
+                  <div className="detail-item-label">Trẻ em ở cùng</div>
+                  <div className="detail-item-val">
+                    {hh.has_children ? (
+                      <span className="badge badge-warning">Có ({hh.children_count} trẻ em)</span>
+                    ) : (
+                      <span className="badge badge-neutral">Không có trẻ em ở cùng</span>
+                    )}
+                  </div>
+                </div>
                 <div style={{ gridColumn: '1 / -1' }}>
                   <div className="detail-item-label">Địa chỉ</div>
                   <div className="detail-item-val">{hh.address}</div>
@@ -127,6 +137,46 @@ export default function HouseholdDrawer({
                   </div>
                 ) : null}
               </div>
+
+              {hh.has_children ? (
+                <div style={{ marginBottom: 18 }}>
+                  <h4 style={{ margin: '0 0 8px', color: '#1B5E20', fontSize: 14 }}>
+                    Danh sách trẻ em ở cùng ({hh.children?.length || hh.children_count})
+                  </h4>
+                  <div className="card">
+                    <div className="table-wrap">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>STT</th>
+                            <th>Họ và tên</th>
+                            <th>Ngày sinh</th>
+                            <th>Số CCCD / Hộ chiếu</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {!hh.children || hh.children.length === 0 ? (
+                            <tr>
+                              <td colSpan={4} style={{ textAlign: 'center', color: '#647868' }}>
+                                Ghi nhận có {hh.children_count} trẻ em (chưa nhập chi tiết từng trẻ).
+                              </td>
+                            </tr>
+                          ) : (
+                            hh.children.map((c, idx) => (
+                              <tr key={idx}>
+                                <td>{idx + 1}</td>
+                                <td style={{ fontWeight: 600, color: '#1B5E20' }}>{c.full_name}</td>
+                                <td>{c.dob ? formatDate(c.dob) : '—'}</td>
+                                <td>{c.id_number || '—'}</td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
 
               <div
                 style={{

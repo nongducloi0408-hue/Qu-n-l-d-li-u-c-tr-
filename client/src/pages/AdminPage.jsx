@@ -64,6 +64,15 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
     description: '',
   });
 
+  // Bulk edit / delete areas
+  const [selectedAreaIds, setSelectedAreaIds] = useState([]);
+  const [bulkAreaModalOpen, setBulkAreaModalOpen] = useState(false);
+  const [bulkAreaForm, setBulkAreaForm] = useState({
+    is_active: '__KEEP__',
+    description: '',
+  });
+  const [bulkAreaSaving, setBulkAreaSaving] = useState(false);
+
   const loadAllAdminData = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -345,8 +354,90 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
     if (!window.confirm(`Xác nhận xóa địa bàn "${area.name}"?`)) return;
     try {
       await apiRequest(`/areas/${area.id}`, { method: 'DELETE' });
+      setSelectedAreaIds((prev) => prev.filter((id) => id !== area.id));
       await loadAllAdminData();
       if (onAreasChanged) onAreasChanged();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const allAreasSelected =
+    areas.length > 0 && areas.every((a) => selectedAreaIds.includes(a.id));
+
+  const toggleSelectArea = (id) => {
+    setSelectedAreaIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const toggleSelectAllAreas = () => {
+    if (allAreasSelected) {
+      setSelectedAreaIds([]);
+    } else {
+      setSelectedAreaIds(areas.map((a) => a.id));
+    }
+  };
+
+  const openBulkAreaEdit = () => {
+    setModalError('');
+    setBulkAreaForm({ is_active: '__KEEP__', description: '' });
+    setBulkAreaModalOpen(true);
+  };
+
+  const handleBulkAreaSave = async (e) => {
+    e.preventDefault();
+    const updates = {};
+    if (bulkAreaForm.is_active !== '__KEEP__') {
+      updates.is_active = bulkAreaForm.is_active === '1';
+    }
+    if (bulkAreaForm.description.trim() !== '') {
+      updates.description = bulkAreaForm.description.trim();
+    }
+    if (Object.keys(updates).length === 0) {
+      setModalError('Vui lòng chọn ít nhất một trường cần cập nhật hàng loạt.');
+      return;
+    }
+    setBulkAreaSaving(true);
+    setModalError('');
+    try {
+      await apiRequest('/areas/bulk-update', {
+        method: 'POST',
+        body: { ids: selectedAreaIds, updates },
+      });
+      setBulkAreaModalOpen(false);
+      setSelectedAreaIds([]);
+      await loadAllAdminData();
+      if (onAreasChanged) onAreasChanged();
+    } catch (err) {
+      setModalError(err.message);
+    } finally {
+      setBulkAreaSaving(false);
+    }
+  };
+
+  const handleBulkAreaDelete = async () => {
+    if (selectedAreaIds.length === 0) return;
+    if (
+      !window.confirm(
+        `Xác nhận xóa ${selectedAreaIds.length} khu vực địa bàn đã chọn? (Chỉ xóa được địa bàn không còn hộ/nhân khẩu)`,
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await apiRequest('/areas/bulk-delete', {
+        method: 'POST',
+        body: { ids: selectedAreaIds },
+      });
+      setSelectedAreaIds([]);
+      await loadAllAdminData();
+      if (onAreasChanged) onAreasChanged();
+      if (res?.skippedCount > 0) {
+        setError(
+          `Đã xóa ${res.deletedCount} địa bàn. Bỏ qua ${res.skippedCount} địa bàn đang có hộ/nhân khẩu.`,
+        );
+      }
     } catch (err) {
       setError(err.message);
     }
@@ -600,11 +691,42 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
               <Plus size={16} /> Thêm địa bàn mới
             </button>
           </div>
+          {selectedAreaIds.length > 0 ? (
+            <div className="bulk-action-bar">
+              <span>
+                Đã chọn <strong>{selectedAreaIds.length}</strong> khu vực địa bàn
+              </span>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className="btn btn-primary btn-sm" onClick={openBulkAreaEdit}>
+                  <Edit3 size={14} /> Sửa hàng loạt
+                </button>
+                <button type="button" className="btn btn-danger btn-sm" onClick={handleBulkAreaDelete}>
+                  <Trash2 size={14} /> Xóa hàng loạt
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setSelectedAreaIds([])}
+                >
+                  Bỏ chọn
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           <div className="card">
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
                   <tr>
+                    <th style={{ width: 38, textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        checked={allAreasSelected}
+                        onChange={toggleSelectAllAreas}
+                        title="Chọn tất cả địa bàn"
+                      />
+                    </th>
                     <th>Thứ tự</th>
                     <th>Mã địa bàn</th>
                     <th>Tên khu vực địa bàn</th>
@@ -617,13 +739,21 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
                 <tbody>
                   {areas.length === 0 ? (
                     <tr>
-                      <td colSpan={7} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                      <td colSpan={8} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
                         Chưa có địa bàn nào.
                       </td>
                     </tr>
                   ) : (
                     areas.map((a, idx) => (
                       <tr key={a.id} style={{ opacity: a.is_active ? 1 : 0.6 }}>
+                        <td style={{ textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked={selectedAreaIds.includes(a.id)}
+                            onChange={() => toggleSelectArea(a.id)}
+                            aria-label={`Chọn ${a.name}`}
+                          />
+                        </td>
                         <td>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                             <strong style={{ minWidth: 20 }}>{a.sort_order}</strong>
@@ -1171,6 +1301,62 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
                 />
                 <span>Hiển thị địa bàn này trong các danh sách &amp; bộ lọc</span>
               </label>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+      {bulkAreaModalOpen ? (
+        <Modal
+          title={`Chỉnh sửa hàng loạt (${selectedAreaIds.length} khu vực địa bàn)`}
+          onClose={() => setBulkAreaModalOpen(false)}
+          maxWidth={480}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setBulkAreaModalOpen(false)}
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                form="bulk-area-form"
+                className="btn btn-primary"
+                disabled={bulkAreaSaving}
+              >
+                {bulkAreaSaving ? 'Đang lưu...' : 'Áp dụng thay đổi'}
+              </button>
+            </>
+          }
+        >
+          <form id="bulk-area-form" onSubmit={handleBulkAreaSave} className="form-grid">
+            {modalError ? (
+              <div className="alert-box alert-error form-field full">{modalError}</div>
+            ) : null}
+
+            <div className="form-field full">
+              <label className="form-label">Trạng thái hiển thị</label>
+              <select
+                className="select"
+                value={bulkAreaForm.is_active}
+                onChange={(e) => setBulkAreaForm({ ...bulkAreaForm, is_active: e.target.value })}
+              >
+                <option value="__KEEP__">-- Giữ nguyên trạng thái hiện tại --</option>
+                <option value="1">Đang hiển thị (Kích hoạt)</option>
+                <option value="0">Ẩn khỏi danh sách chọn</option>
+              </select>
+            </div>
+
+            <div className="form-field full">
+              <label className="form-label">Cập nhật mô tả chung (bỏ trống nếu giữ nguyên)</label>
+              <textarea
+                className="textarea"
+                rows={2}
+                value={bulkAreaForm.description}
+                onChange={(e) => setBulkAreaForm({ ...bulkAreaForm, description: e.target.value })}
+                placeholder="Nhập mô tả mới để áp dụng cho tất cả địa bàn đã chọn..."
+              />
             </div>
           </form>
         </Modal>

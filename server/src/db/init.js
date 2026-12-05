@@ -166,6 +166,10 @@ export async function seedDatabase({ reset = false } = {}) {
         areaCode: 'TDP-01',
         address: 'Số 12, Ngõ 45 Đường Quyết Thắng, Tổ dân phố 1',
         capacity: 6,
+        has_children: 1,
+        children: [
+          { full_name: 'Nguyễn Gia Hân', dob: '2014-03-19', id_number: '019314009911' },
+        ],
         notes: 'Hộ thường trú lâu năm',
       },
       {
@@ -193,7 +197,7 @@ export async function seedDatabase({ reset = false } = {}) {
       {
         code: 'KS-202',
         name: 'Khách sạn Hoàng Gia Thái Nguyên',
-        type: 'Cơ sở lưu trú / Khách sạn',
+        type: 'Khách sạn',
         head_name: 'Ông Võ Thành Long',
         head_phone: '0915444555',
         areaCode: 'TDP-02',
@@ -226,7 +230,7 @@ export async function seedDatabase({ reset = false } = {}) {
       {
         code: 'KTX-401',
         name: 'Ký túc xá Công ty Cơ khí Phương Đông',
-        type: 'Ký túc xá / Tập thể',
+        type: 'Ký túc xá',
         head_name: 'Bà Vũ Thị Mai Phương',
         head_phone: '0918777888',
         areaCode: 'TDP-04',
@@ -247,8 +251,8 @@ export async function seedDatabase({ reset = false } = {}) {
       },
       {
         code: 'KS-501',
-        name: 'Cơ sở lưu trú & Căn hộ dịch vụ Tân Lập',
-        type: 'Cơ sở lưu trú / Khách sạn',
+        name: 'Căn hộ dịch vụ Tân Lập',
+        type: 'Căn hộ cho thuê',
         head_name: 'Bà Nguyễn Thị Kim Liên',
         head_phone: '0988111333',
         areaCode: 'CDC-05',
@@ -259,22 +263,32 @@ export async function seedDatabase({ reset = false } = {}) {
       {
         code: 'HG-502',
         name: 'Hộ ông Dương Văn Thắng',
-        type: 'Hộ gia đình',
+        type: 'Chung cư',
         head_name: 'Dương Văn Thắng',
         head_phone: '0988222444',
         areaCode: 'CDC-05',
-        address: 'Số 24 Khu đô thị Tân Lập, Cụm dân cư Tân Lập',
+        address: 'Căn hộ 1206 Chung cư Tân Lập, Cụm dân cư Tân Lập',
         capacity: 6,
-        notes: '',
+        has_children: 1,
+        children: [
+          { full_name: 'Dương Minh Anh', dob: '2017-09-10', id_number: '' },
+          { full_name: 'Dương Bảo Long', dob: '2020-02-14', id_number: '' },
+        ],
+        notes: 'Gia đình có 2 con nhỏ ở cùng',
       },
     ];
 
     const householdMap = {};
     for (const h of householdsData) {
       const areaObj = areaMap[h.areaCode];
+      const childrenList = Array.isArray(h.children) ? h.children : [];
+      const hasChildren = h.has_children ? 1 : 0;
       const res = await execute(
-        `INSERT INTO households (code, name, type, head_name, head_phone, area_id, address, capacity, notes, created_by, updated_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO households (
+          code, name, type, head_name, head_phone, area_id, address, capacity,
+          has_children, children_count, children_json,
+          notes, created_by, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           h.code,
           h.name,
@@ -284,6 +298,9 @@ export async function seedDatabase({ reset = false } = {}) {
           areaObj.id,
           h.address,
           h.capacity,
+          hasChildren,
+          hasChildren ? childrenList.length : 0,
+          JSON.stringify(childrenList),
           h.notes,
           adminId,
           adminId,

@@ -127,7 +127,26 @@ async function buildReportData(user, query) {
     };
   });
 
-  // 5. Thống kê Người nước ngoài theo Quốc tịch
+  // 5. Thống kê Hộ & Cơ sở lưu trú theo Loại hình và Trẻ em ở cùng
+  const hhTypeMap = new Map();
+  for (const h of households) {
+    const t = h.type || 'Khác';
+    const cur = hhTypeMap.get(t) || {
+      type: t,
+      total: 0,
+      with_children: 0,
+      total_children: 0,
+      residents: 0,
+    };
+    cur.total += 1;
+    if (h.has_children) cur.with_children += 1;
+    cur.total_children += Number(h.children_count || 0);
+    cur.residents += activeResidents.filter((r) => Number(r.household_id) === Number(h.id)).length;
+    hhTypeMap.set(t, cur);
+  }
+  const byHouseholdType = Array.from(hhTypeMap.values()).sort((a, b) => b.total - a.total);
+
+  // 6. Thống kê Người nước ngoài theo Quốc tịch
   const nationalityMap = new Map();
   for (const r of activeResidents.filter((x) => x.subject_type === 'foreigner')) {
     const nat = r.nationality || 'Chưa rõ';
@@ -170,6 +189,8 @@ async function buildReportData(user, query) {
   return {
     summary: {
       totalHouseholds: households.length,
+      householdsWithChildren: households.filter((h) => Boolean(h.has_children)).length,
+      totalChildrenInHouseholds: households.reduce((acc, h) => acc + Number(h.children_count || 0), 0),
       totalActiveResidents: activeResidents.length,
       totalVietnamese: activeResidents.filter((r) => r.subject_type === 'vietnamese').length,
       totalForeigners: activeResidents.filter((r) => r.subject_type === 'foreigner').length,
@@ -179,6 +200,7 @@ async function buildReportData(user, query) {
       ).length,
     },
     byArea,
+    byHouseholdType,
     bySubjectType,
     byTypeAndValidity,
     byForeignerCategory,

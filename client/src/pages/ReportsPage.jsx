@@ -139,6 +139,8 @@ export default function ReportsPage({ user, areas = [], syncVersion }) {
               </div>
               <div>
                 <strong>Tổng hộ / cơ sở:</strong> {data.summary.totalHouseholds} •{' '}
+                <strong>Hộ có trẻ em ở cùng:</strong> {data.summary.householdsWithChildren || 0} (
+                {data.summary.totalChildrenInHouseholds || 0} trẻ em) •{' '}
                 <strong>Đang quản lý:</strong> {data.summary.totalActiveResidents} (
                 {data.summary.totalVietnamese} VN / {data.summary.totalForeigners} NNN) •{' '}
                 <strong>Đã chuyển đi:</strong> {data.summary.totalDeparted} •{' '}
@@ -197,6 +199,48 @@ export default function ReportsPage({ user, areas = [], syncVersion }) {
                       </td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-header">
+              <h2 className="card-title">1b. Phân loại Hộ / Cơ sở lưu trú &amp; Trẻ em ở cùng</h2>
+            </div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Loại hình hộ / cơ sở</th>
+                    <th>Tổng số hộ / cơ sở</th>
+                    <th>Hộ có trẻ em ở cùng</th>
+                    <th>Tổng số trẻ em</th>
+                    <th>Nhân khẩu đang quản lý</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(data.byHouseholdType || []).length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', padding: 18, color: '#647868' }}>
+                        Chưa có dữ liệu hộ / cơ sở lưu trú.
+                      </td>
+                    </tr>
+                  ) : (
+                    (data.byHouseholdType || []).map((row) => (
+                      <tr key={row.type}>
+                        <td style={{ fontWeight: 700, color: '#1B5E20' }}>{row.type}</td>
+                        <td style={{ fontWeight: 700 }}>{row.total}</td>
+                        <td>{row.with_children}</td>
+                        <td>
+                          <span className={row.total_children > 0 ? 'badge badge-valid' : 'badge badge-neutral'}>
+                            {row.total_children}
+                          </span>
+                        </td>
+                        <td>{row.residents}</td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

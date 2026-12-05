@@ -179,6 +179,20 @@ textarea {
   border: 1px solid #c3e6c6;
 }
 
+.bulk-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  background: #edf7ed;
+  border: 1px solid #2e7d32;
+  border-radius: var(--radius-md);
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
 .sidebar-nav {
   flex: 1;
   padding: 14px 12px;

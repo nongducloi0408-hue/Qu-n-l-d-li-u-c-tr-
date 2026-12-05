@@ -1,7 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowUpDown, Download, Plus, RotateCcw } from 'lucide-react';
+import { ArrowUpDown, Download, Edit3, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { apiRequest, downloadCsv } from '../api/client.js';
-import { FOREIGNER_CATEGORIES, RESIDENCE_STATUSES, RESIDENCE_TYPES, WORK_PERMIT_STATUSES } from '../utils/constants.js';
+import Modal from '../components/Modal.jsx';
+import DateInput from '../components/DateInput.jsx';
+import {
+  DECLARATION_STATUSES,
+  FOREIGNER_CATEGORIES,
+  RESIDENCE_STATUSES,
+  RESIDENCE_TYPES,
+  WORK_PERMIT_STATUSES,
+} from '../utils/constants.js';
 import {
   formatDate,
   getEditableAreas,
@@ -13,18 +21,38 @@ import {
 export default function ResidentsPage({
   user,
   areas = [],
+  households = [],
   syncVersion,
   filters,
   onFiltersChange,
   onOpenResident,
   onAddResident,
+  onMutated,
 }) {
   const [data, setData] = useState({ items: [], total: 0, page: 1, totalPages: 1 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
 
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkForm, setBulkForm] = useState({
+    area_id: '',
+    household_id: '',
+    residence_type: '',
+    residence_status: '',
+    expiry_date: '',
+    foreigner_category: '',
+    work_permit_status: '',
+    declaration_status: '',
+  });
+  const [bulkSaving, setBulkSaving] = useState(false);
+
   const accessibleAreas = getEditableAreas(user, areas);
+  const canEdit = hasPerm(user, 'edit');
+  const canRenew = hasPerm(user, 'renew');
+  const canDelete = hasPerm(user, 'delete');
+  const showSelectCol = canEdit || canRenew || canDelete;
 
   const fetchResidents = useCallback(async () => {
     setLoading(true);
@@ -85,6 +113,71 @@ export default function ResidentsPage({
     }
   };
 
+  const pageIds = data.items.map((r) => r.id);
+  const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id));
+
+  const toggleSelectAllPage = () => {
+    if (allPageSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  const toggleSelectRow = (id) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleBulkSave = async (e) => {
+    e.preventDefault();
+    setBulkSaving(true);
+    setError('');
+    try {
+      await apiRequest('/residents/bulk-update', {
+        method: 'POST',
+        body: { ids: selectedIds, updates: bulkForm },
+      });
+      setBulkModalOpen(false);
+      setBulkForm({
+        area_id: '',
+        household_id: '',
+        residence_type: '',
+        residence_status: '',
+        expiry_date: '',
+        foreigner_category: '',
+        work_permit_status: '',
+        declaration_status: '',
+      });
+      setSelectedIds([]);
+      await fetchResidents();
+      if (onMutated) onMutated();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (!window.confirm(`Xác nhận xóa vĩnh viễn ${selectedIds.length} hồ sơ nhân khẩu đã chọn?`)) {
+      return;
+    }
+    setError('');
+    try {
+      await apiRequest('/residents/bulk-delete', {
+        method: 'POST',
+        body: { ids: selectedIds },
+      });
+      setSelectedIds([]);
+      await fetchResidents();
+      if (onMutated) onMutated();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   const currentSubject = filters.subject_type || 'ALL';
 
   return (
@@ -93,7 +186,7 @@ export default function ResidentsPage({
         <div>
           <h1 className="page-title">Quản lý Nhân khẩu (Tầng 2)</h1>
           <p className="page-subtitle">
-            Tách biệt hồ sơ Công dân Việt Nam &amp; Người nước ngoài; tìm kiếm tức thì và mở hồ sơ Tầng 3 khi bấm vào từng dòng.
+            Tách biệt hồ sơ Công dân Việt Nam &amp; Người nước ngoài; hỗ trợ chọn nhiều hồ sơ để chỉnh sửa hoặc xóa hàng loạt.
           </p>
         </div>
 
@@ -268,6 +361,33 @@ export default function ResidentsPage({
         </div>
       </div>
 
+      {selectedIds.length > 0 ? (
+        <div className="bulk-action-bar">
+          <div style={{ fontWeight: 700, color: '#1B5E20' }}>
+            Đã chọn <strong>{selectedIds.length}</strong> hồ sơ nhân khẩu
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedIds([])}>
+              Bỏ chọn
+            </button>
+            {canEdit || canRenew ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setBulkModalOpen(true)}
+              >
+                <Edit3 size={14} /> Chỉnh sửa hàng loạt
+              </button>
+            ) : null}
+            {canDelete ? (
+              <button type="button" className="btn btn-danger btn-sm" onClick={handleBulkDelete}>
+                <Trash2 size={14} /> Xóa đã chọn
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {error ? <div className="alert-box alert-error">{error}</div> : null}
 
       <div className="card">
@@ -275,6 +395,16 @@ export default function ResidentsPage({
           <table className="data-table">
             <thead>
               <tr>
+                {showSelectCol ? (
+                  <th style={{ width: 38 }}>
+                    <input
+                      type="checkbox"
+                      checked={allPageSelected}
+                      onChange={toggleSelectAllPage}
+                      aria-label="Chọn tất cả trên trang"
+                    />
+                  </th>
+                ) : null}
                 <th className="sortable" onClick={() => toggleSort('full_name')}>
                   Họ và tên <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
                 </th>
@@ -298,73 +428,86 @@ export default function ResidentsPage({
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={8} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 9 : 8} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
                     Đang tải danh sách nhân khẩu...
                   </td>
                 </tr>
               ) : data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={8} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 9 : 8} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
                     Không tìm thấy nhân khẩu phù hợp với điều kiện lọc.
                   </td>
                 </tr>
               ) : (
-                data.items.map((r) => (
-                  <tr key={r.id} className="clickable-row" onClick={() => onOpenResident(r.id)}>
-                    <td>
-                      <div style={{ fontWeight: 600, color: '#1B5E20' }}>{r.full_name}</div>
-                      <div style={{ fontSize: 11.5, color: '#647868' }}>
-                        {formatDate(r.dob)} ({r.age ?? '—'}t) • {r.gender} • {r.phone || 'Chưa có SĐT'}
-                      </div>
-                    </td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          r.subject_type === 'foreigner' ? 'badge-foreigner' : 'badge-vietnamese'
-                        }`}
-                      >
-                        {r.subject_type === 'foreigner' ? r.nationality || 'Nước ngoài' : 'Công dân VN'}
-                      </span>
-                      {r.subject_type === 'foreigner' && r.foreigner_category ? (
-                        <div style={{ fontSize: 11.5, color: '#b45309', fontWeight: 600, marginTop: 3 }}>
-                          {r.foreigner_category}
-                          {r.work_permit_status ? ` • ${r.work_permit_status}` : ''}
+                data.items.map((r) => {
+                  const checked = selectedIds.includes(r.id);
+                  return (
+                    <tr key={r.id} className="clickable-row" onClick={() => onOpenResident(r.id)}>
+                      {showSelectCol ? (
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSelectRow(r.id)}
+                            aria-label={`Chọn ${r.full_name}`}
+                          />
+                        </td>
+                      ) : null}
+                      <td>
+                        <div style={{ fontWeight: 600, color: '#1B5E20' }}>{r.full_name}</div>
+                        <div style={{ fontSize: 11.5, color: '#647868' }}>
+                          {formatDate(r.dob)} ({r.age ?? '—'}t) • {r.gender} • {r.phone || 'Chưa có SĐT'}
                         </div>
-                      ) : null}
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 500 }}>{r.id_number}</div>
-                      <div style={{ fontSize: 11.5, color: '#647868' }}>
-                        {r.subject_type === 'foreigner'
-                          ? `${r.visa_type || 'Hộ chiếu'}${r.visa_number ? ` • ${r.visa_number}` : ''}`
-                          : r.id_type}
-                      </div>
-                    </td>
-                    <td>
-                      <span className="badge badge-type">{r.residence_type}</span>
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 500 }}>{r.area}</div>
-                      <div style={{ fontSize: 11.5, color: '#647868' }}>
-                        {r.household_name || r.address}
-                      </div>
-                    </td>
-                    <td>
-                      <div>{r.nearest_expiry_date ? formatDate(r.nearest_expiry_date) : 'Không thời hạn'}</div>
-                      {r.nearest_expiry_date ? (
-                        <div style={{ fontSize: 11.5, color: '#647868' }}>{r.nearest_expiry_kind}</div>
-                      ) : null}
-                    </td>
-                    <td>
-                      <span className={getValidityBadgeClass(r.validity_status)}>{r.validity_label}</span>
-                    </td>
-                    <td>
-                      <span className={getResidenceStatusBadgeClass(r.residence_status)}>
-                        {r.residence_status}
-                      </span>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            r.subject_type === 'foreigner' ? 'badge-foreigner' : 'badge-vietnamese'
+                          }`}
+                        >
+                          {r.subject_type === 'foreigner' ? r.nationality || 'Nước ngoài' : 'Công dân VN'}
+                        </span>
+                        {r.subject_type === 'foreigner' && r.foreigner_category ? (
+                          <div style={{ fontSize: 11.5, color: '#b45309', fontWeight: 600, marginTop: 3 }}>
+                            {r.foreigner_category}
+                            {r.work_permit_status ? ` • ${r.work_permit_status}` : ''}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 500 }}>{r.id_number}</div>
+                        <div style={{ fontSize: 11.5, color: '#647868' }}>
+                          {r.subject_type === 'foreigner'
+                            ? `${r.visa_type || 'Hộ chiếu'}${r.visa_number ? ` • ${r.visa_number}` : ''}`
+                            : r.id_type}
+                        </div>
+                      </td>
+                      <td>
+                        <span className="badge badge-type">{r.residence_type}</span>
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 500 }}>{r.area}</div>
+                        <div style={{ fontSize: 11.5, color: '#647868' }}>
+                          {r.household_name || r.address}
+                        </div>
+                      </td>
+                      <td>
+                        <div>{r.nearest_expiry_date ? formatDate(r.nearest_expiry_date) : 'Không thời hạn'}</div>
+                        {r.nearest_expiry_date ? (
+                          <div style={{ fontSize: 11.5, color: '#647868' }}>{r.nearest_expiry_kind}</div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <span className={getValidityBadgeClass(r.validity_status)}>{r.validity_label}</span>
+                      </td>
+                      <td>
+                        <span className={getResidenceStatusBadgeClass(r.residence_status)}>
+                          {r.residence_status}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -408,6 +551,158 @@ export default function ResidentsPage({
           </div>
         </div>
       </div>
+
+      {bulkModalOpen ? (
+        <Modal
+          title={`Chỉnh sửa hàng loạt (${selectedIds.length} nhân khẩu)`}
+          onClose={() => setBulkModalOpen(false)}
+          maxWidth={640}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setBulkModalOpen(false)}>
+                Hủy
+              </button>
+              <button type="submit" form="bulk-res-form" className="btn btn-primary" disabled={bulkSaving}>
+                {bulkSaving ? 'Đang cập nhật...' : 'Áp dụng cho hồ sơ đã chọn'}
+              </button>
+            </>
+          }
+        >
+          <div className="alert-box alert-warning" style={{ marginBottom: 14 }}>
+            Chỉ các trường bạn chọn mới được áp dụng thay đổi. Trường để trống sẽ giữ nguyên dữ liệu cũ của từng hồ sơ.
+          </div>
+          <form id="bulk-res-form" onSubmit={handleBulkSave} className="form-grid">
+            {canEdit ? (
+              <>
+                <div className="form-field">
+                  <label className="form-label">Chuyển địa bàn quản lý</label>
+                  <select
+                    className="select"
+                    value={bulkForm.area_id}
+                    onChange={(e) => setBulkForm({ ...bulkForm, area_id: e.target.value })}
+                  >
+                    <option value="">-- Giữ nguyên --</option>
+                    {accessibleAreas.map((a) => (
+                      <option key={a.id} value={String(a.id)}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <label className="form-label">Gắn / chuyển Hộ - Cơ sở lưu trú</label>
+                  <select
+                    className="select"
+                    value={bulkForm.household_id}
+                    onChange={(e) => setBulkForm({ ...bulkForm, household_id: e.target.value })}
+                  >
+                    <option value="">-- Giữ nguyên --</option>
+                    <option value="__CLEAR__">-- Bỏ gắn hộ --</option>
+                    {households.map((h) => (
+                      <option key={h.id} value={String(h.id)}>
+                        [{h.code}] {h.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <label className="form-label">Loại hình cư trú</label>
+                  <select
+                    className="select"
+                    value={bulkForm.residence_type}
+                    onChange={(e) => setBulkForm({ ...bulkForm, residence_type: e.target.value })}
+                  >
+                    <option value="">-- Giữ nguyên --</option>
+                    {RESIDENCE_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            ) : null}
+
+            <div className="form-field">
+              <label className="form-label">Trạng thái cư trú</label>
+              <select
+                className="select"
+                value={bulkForm.residence_status}
+                onChange={(e) => setBulkForm({ ...bulkForm, residence_status: e.target.value })}
+              >
+                <option value="">-- Giữ nguyên --</option>
+                {RESIDENCE_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Gia hạn ngày hết hạn cư trú mới</label>
+              <DateInput
+                value={bulkForm.expiry_date}
+                onChange={(iso) => setBulkForm({ ...bulkForm, expiry_date: iso })}
+              />
+            </div>
+
+            {canEdit ? (
+              <>
+                <div className="form-field">
+                  <label className="form-label">Phân loại 04 Diện (cho NNN)</label>
+                  <select
+                    className="select"
+                    value={bulkForm.foreigner_category}
+                    onChange={(e) => setBulkForm({ ...bulkForm, foreigner_category: e.target.value })}
+                  >
+                    <option value="">-- Giữ nguyên --</option>
+                    {FOREIGNER_CATEGORIES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.code}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <label className="form-label">Tình trạng GPLĐ (cho NNN)</label>
+                  <select
+                    className="select"
+                    value={bulkForm.work_permit_status}
+                    onChange={(e) => setBulkForm({ ...bulkForm, work_permit_status: e.target.value })}
+                  >
+                    <option value="">-- Giữ nguyên --</option>
+                    {WORK_PERMIT_STATUSES.map((w) => (
+                      <option key={w} value={w}>
+                        {w}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <label className="form-label">Trạng thái khai báo (cho NNN)</label>
+                  <select
+                    className="select"
+                    value={bulkForm.declaration_status}
+                    onChange={(e) => setBulkForm({ ...bulkForm, declaration_status: e.target.value })}
+                  >
+                    <option value="">-- Giữ nguyên --</option>
+                    {DECLARATION_STATUSES.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            ) : null}
+          </form>
+        </Modal>
+      ) : null}
     </div>
   );
 }

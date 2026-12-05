@@ -38,11 +38,20 @@ router.get(
     const vnResidents = activeResidents.filter((r) => r.subject_type === 'vietnamese');
     const foreignResidents = activeResidents.filter((r) => r.subject_type === 'foreigner');
 
-    const hhRow = await queryOne(`SELECT COUNT(*) AS total FROM households WHERE ${hhWhere}`, hhParams);
+    const hhRow = await queryOne(
+      `SELECT
+         COUNT(*) AS total,
+         SUM(CASE WHEN has_children = 1 THEN 1 ELSE 0 END) AS with_children,
+         COALESCE(SUM(children_count), 0) AS total_children
+       FROM households WHERE ${hhWhere}`,
+      hhParams
+    );
 
     const kpis = {
       totalResidents: activeResidents.length,
       totalHouseholds: Number(hhRow?.total || 0),
+      householdsWithChildren: Number(hhRow?.with_children || 0),
+      totalChildrenInHouseholds: Number(hhRow?.total_children || 0),
       vietnameseCount: vnResidents.length,
       vnPermanentCount: vnResidents.filter((r) => r.residence_type === 'Thường trú').length,
       vnTemporaryCount: vnResidents.filter((r) => r.residence_type === 'Tạm trú').length,

@@ -4,14 +4,96 @@ import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
 import { buildAreaFilter, canAccessArea, requirePermission } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { buildCsv, enrichResident, getNowTimestamp } from '../utils/status.js';
+import {
+  buildCsv,
+  enrichResident,
+  formatDateVi,
+  getNowTimestamp,
+  normalizeDateToIso,
+} from '../utils/status.js';
 
 const router = express.Router();
 
 router.use(authenticateToken, requireActiveUser);
 
+function parseChildrenJson(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function enrichHousehold(row) {
+  const children = parseChildrenJson(row.children_json);
+  return {
+    ...row,
+    area: row.area_name || '',
+    has_children: Boolean(row.has_children),
+    children_count: Number(row.children_count || children.length || 0),
+    children,
+    resident_count: row.resident_count !== undefined ? Number(row.resident_count || 0) : undefined,
+    alert_count: row.alert_count !== undefined ? Number(row.alert_count || 0) : undefined,
+  };
+}
+
+function normalizeChildrenPayload({ has_children, children_count, children }) {
+  const hasFlag =
+    has_children === true || has_children === 1 || has_children === '1' || has_children === 'true';
+  if (!hasFlag) {
+    return { ok: true, hasChildren: 0, childrenCount: 0, childrenJson: '[]' };
+  }
+
+  const rawList = Array.isArray(children) ? children : [];
+  const normalized = [];
+
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i] || {};
+    const fullName = String(item.full_name || '').trim();
+    const rawDob = String(item.dob || '').trim();
+    const idNumber = String(item.id_number || '').trim().toUpperCase();
+
+    if (!fullName && !rawDob && !idNumber) {
+      continue;
+    }
+    if (!fullName) {
+      return { ok: false, message: `Vui lòng nhập họ và tên cho trẻ em thứ ${i + 1}.` };
+    }
+
+    let cleanDob = '';
+    if (rawDob) {
+      cleanDob = normalizeDateToIso(rawDob);
+      if (!cleanDob) {
+        return {
+          ok: false,
+          message: `Ngày sinh của trẻ "${fullName}" không hợp lệ (định dạng dd/mm/yyyy).`,
+        };
+      }
+    }
+
+    normalized.push({
+      full_name: fullName,
+      dob: cleanDob,
+      id_number: idNumber,
+    });
+  }
+
+  const explicitCount = Number(children_count || 0);
+  const finalCount = Math.max(normalized.length, Number.isFinite(explicitCount) && explicitCount > 0 ? explicitCount : 0);
+
+  return {
+    ok: true,
+    hasChildren: 1,
+    childrenCount: finalCount,
+    childrenJson: JSON.stringify(normalized),
+  };
+}
+
 async function queryFilteredHouseholds(user, query) {
-  const { search = '', area_id = '', type = '', sortBy = 'code', sortDir = 'asc' } = query;
+  const { search = '', area_id = '', type = '', has_children = 'ALL', sortBy = 'code', sortDir = 'asc' } =
+    query;
   const areaFilter = buildAreaFilter(user, 'h.area_id');
   const conditions = [areaFilter.clause];
   const params = [...areaFilter.params];
@@ -24,12 +106,17 @@ async function queryFilteredHouseholds(user, query) {
     conditions.push('h.type = ?');
     params.push(type);
   }
+  if (has_children === '1' || has_children === 'true') {
+    conditions.push('h.has_children = 1');
+  } else if (has_children === '0' || has_children === 'false') {
+    conditions.push('(h.has_children = 0 OR h.has_children IS NULL)');
+  }
   if (String(search).trim()) {
     const q = `%${String(search).trim().toLowerCase()}%`;
     conditions.push(
-      '(lower(h.code) LIKE ? OR lower(h.name) LIKE ? OR lower(h.head_name) LIKE ? OR lower(h.address) LIKE ? OR lower(h.head_phone) LIKE ?)'
+      `(lower(h.code) LIKE ? OR lower(h.name) LIKE ? OR lower(h.head_name) LIKE ? OR lower(h.address) LIKE ? OR lower(h.head_phone) LIKE ? OR lower(COALESCE(h.children_json, '')) LIKE ?)`
     );
-    params.push(q, q, q, q, q);
+    params.push(q, q, q, q, q, q);
   }
 
   const allowedSort = {
@@ -39,6 +126,7 @@ async function queryFilteredHouseholds(user, query) {
     head_name: 'h.head_name',
     area: 'area_name',
     resident_count: 'resident_count',
+    children_count: 'h.children_count',
     created_at: 'h.created_at',
   };
   const sortCol = allowedSort[sortBy] || 'h.code';
@@ -72,12 +160,12 @@ async function queryFilteredHouseholds(user, query) {
     }
   }
 
-  return rows.map((h) => ({
-    ...h,
-    area: h.area_name || '',
-    resident_count: Number(h.resident_count || 0),
-    alert_count: alertMap.get(h.id) || 0,
-  }));
+  return rows.map((h) =>
+    enrichHousehold({
+      ...h,
+      alert_count: alertMap.get(h.id) || 0,
+    })
+  );
 }
 
 router.get(
@@ -133,6 +221,23 @@ router.get(
         { key: 'area', label: 'Khu vực địa bàn' },
         { key: 'address', label: 'Địa chỉ' },
         { key: 'resident_count', label: 'Số nhân khẩu hiện tại' },
+        {
+          key: 'has_children',
+          label: 'Trẻ em ở cùng',
+          accessor: (r) => (r.has_children ? 'Có trẻ em ở cùng' : 'Không có trẻ em ở cùng'),
+        },
+        { key: 'children_count', label: 'Số lượng trẻ em' },
+        {
+          key: 'children',
+          label: 'Danh sách trẻ em (Họ tên - Ngày sinh - CCCD/HC)',
+          accessor: (r) =>
+            (r.children || [])
+              .map(
+                (c) =>
+                  `${c.full_name}${c.dob ? ` (${formatDateVi(c.dob)})` : ''}${c.id_number ? ` - ${c.id_number}` : ''}`
+              )
+              .join(' | '),
+        },
         { key: 'alert_count', label: 'Hồ sơ cần chú ý' },
       ],
       rows
@@ -149,6 +254,145 @@ router.get(
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="danh-sach-ho-cu-tru.csv"');
     res.send(csv);
+  })
+);
+
+router.post(
+  '/bulk-update',
+  requirePermission('edit'),
+  asyncHandler(async (req, res) => {
+    const { ids, updates = {} } = req.body || {};
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ message: 'Vui lòng chọn ít nhất một hộ/cơ sở để chỉnh sửa.' });
+    }
+
+    const numericIds = Array.from(new Set(ids.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)));
+    if (numericIds.length === 0) {
+      return res.status(400).json({ message: 'Danh sách ID không hợp lệ.' });
+    }
+
+    let targetArea = null;
+    if (updates.area_id !== undefined && updates.area_id !== '' && updates.area_id !== null) {
+      targetArea = await queryOne('SELECT id, name FROM areas WHERE id = ?', [Number(updates.area_id)]);
+      if (!targetArea) {
+        return res.status(400).json({ message: 'Khu vực địa bàn đích không tồn tại.' });
+      }
+      if (!canAccessArea(req.user, targetArea.id)) {
+        return res.status(403).json({ message: `Bạn không có quyền chuyển dữ liệu sang "${targetArea.name}".` });
+      }
+    }
+
+    const placeholders = numericIds.map(() => '?').join(', ');
+    const existingRows = await queryAll(
+      `SELECT h.*, a.name AS area_name FROM households h LEFT JOIN areas a ON h.area_id = a.id WHERE h.id IN (${placeholders})`,
+      numericIds
+    );
+    if (existingRows.length === 0) {
+      return res.status(404).json({ message: 'Không tìm thấy hộ/cơ sở nào trong danh sách đã chọn.' });
+    }
+
+    for (const row of existingRows) {
+      if (!canAccessArea(req.user, row.area_id)) {
+        return res.status(403).json({
+          message: `Hộ "${row.name}" thuộc "${row.area_name}" nằm ngoài phạm vi phụ trách của bạn.`,
+        });
+      }
+    }
+
+    const now = getNowTimestamp();
+    await runTransaction(async () => {
+      for (const row of existingRows) {
+        const nextType = updates.type ? String(updates.type).trim() : row.type;
+        const nextAreaId = targetArea ? targetArea.id : row.area_id;
+        const nextCap =
+          updates.capacity !== undefined && updates.capacity !== '' && updates.capacity !== null
+            ? Number(updates.capacity)
+            : row.capacity;
+        const nextNotes =
+          updates.notes !== undefined && updates.notes !== '' ? String(updates.notes).trim() : row.notes;
+        const nextHasChildren =
+          updates.has_children === '1'
+            ? 1
+            : updates.has_children === '0'
+            ? 0
+            : row.has_children;
+        const nextChildrenCount = nextHasChildren === 0 ? 0 : row.children_count;
+        const nextChildrenJson = nextHasChildren === 0 ? '[]' : row.children_json;
+
+        await execute(
+          `UPDATE households
+           SET type = ?, area_id = ?, capacity = ?, notes = ?, has_children = ?, children_count = ?, children_json = ?,
+               updated_by = ?, updated_at = ?
+           WHERE id = ?`,
+          [
+            nextType,
+            nextAreaId,
+            nextCap,
+            nextNotes,
+            nextHasChildren,
+            nextChildrenCount,
+            nextChildrenJson,
+            req.user.id,
+            now,
+            row.id,
+          ]
+        );
+      }
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'UPDATE',
+      entityType: 'household',
+      entityLabel: `Cập nhật hàng loạt ${existingRows.length} hộ/cơ sở`,
+      details: `IDs: ${existingRows.map((r) => r.code).join(', ')}`,
+    });
+
+    res.json({ updatedCount: existingRows.length, message: `Đã cập nhật ${existingRows.length} hộ/cơ sở.` });
+  })
+);
+
+router.post(
+  '/bulk-delete',
+  requirePermission('delete'),
+  asyncHandler(async (req, res) => {
+    const { ids } = req.body || {};
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ message: 'Vui lòng chọn ít nhất một hộ/cơ sở để xóa.' });
+    }
+
+    const numericIds = Array.from(new Set(ids.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)));
+    const placeholders = numericIds.map(() => '?').join(', ');
+    const existingRows = await queryAll(
+      `SELECT h.*, a.name AS area_name FROM households h LEFT JOIN areas a ON h.area_id = a.id WHERE h.id IN (${placeholders})`,
+      numericIds
+    );
+    if (existingRows.length === 0) {
+      return res.status(404).json({ message: 'Không tìm thấy hộ/cơ sở nào để xóa.' });
+    }
+
+    for (const row of existingRows) {
+      if (!canAccessArea(req.user, row.area_id)) {
+        return res.status(403).json({
+          message: `Bạn không có quyền xóa hộ "${row.name}" tại "${row.area_name}".`,
+        });
+      }
+    }
+
+    await runTransaction(async () => {
+      await execute(`UPDATE residents SET household_id = NULL WHERE household_id IN (${placeholders})`, numericIds);
+      await execute(`DELETE FROM households WHERE id IN (${placeholders})`, numericIds);
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'DELETE',
+      entityType: 'household',
+      entityLabel: `Xóa hàng loạt ${existingRows.length} hộ/cơ sở`,
+      details: `Đã xóa: ${existingRows.map((r) => `${r.code} (${r.name})`).join(', ')}`,
+    });
+
+    res.json({ deletedCount: existingRows.length, message: `Đã xóa ${existingRows.length} hộ/cơ sở.` });
   })
 );
 
@@ -181,7 +425,7 @@ router.get(
     const members = memberRows.map(enrichResident);
 
     res.json({
-      household: { ...household, area: household.area_name || '' },
+      household: enrichHousehold(household),
       members,
     });
   })
@@ -191,13 +435,30 @@ router.post(
   '/',
   requirePermission('create'),
   asyncHandler(async (req, res) => {
-    const { code, name, type, head_name, head_phone = '', area_id, address, capacity = null, notes = '' } =
-      req.body || {};
+    const {
+      code,
+      name,
+      type,
+      head_name,
+      head_phone = '',
+      area_id,
+      address,
+      capacity = null,
+      notes = '',
+      has_children = false,
+      children_count = 0,
+      children = [],
+    } = req.body || {};
 
     if (!name || !type || !head_name || !area_id || !address) {
       return res.status(400).json({
         message: 'Vui lòng nhập đầy đủ tên hộ/cơ sở, loại hình, chủ hộ, địa bàn quản lý và địa chỉ.',
       });
+    }
+
+    const childNorm = normalizeChildrenPayload({ has_children, children_count, children });
+    if (!childNorm.ok) {
+      return res.status(400).json({ message: childNorm.message });
     }
 
     const areaObj = await queryOne('SELECT id, name FROM areas WHERE id = ?', [Number(area_id)]);
@@ -218,8 +479,11 @@ router.post(
 
     const now = getNowTimestamp();
     const result = await execute(
-      `INSERT INTO households (code, name, type, head_name, head_phone, area_id, address, capacity, notes, created_by, updated_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO households (
+        code, name, type, head_name, head_phone, area_id, address, capacity,
+        has_children, children_count, children_json,
+        notes, created_by, updated_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         finalCode,
         String(name).trim(),
@@ -229,6 +493,9 @@ router.post(
         areaObj.id,
         String(address).trim(),
         capacity ? Number(capacity) : null,
+        childNorm.hasChildren,
+        childNorm.childrenCount,
+        childNorm.childrenJson,
         String(notes || '').trim(),
         req.user.id,
         req.user.id,
@@ -249,10 +516,12 @@ router.post(
       entityId: created.id,
       entityLabel: `${created.code} - ${created.name}`,
       areaName: created.area_name,
-      details: `Tạo mới ${created.type} tại ${created.address}`,
+      details: `Tạo mới ${created.type} tại ${created.address}${
+        childNorm.hasChildren ? ` (Có ${childNorm.childrenCount} trẻ em ở cùng)` : ''
+      }`,
     });
 
-    res.status(201).json({ household: { ...created, area: created.area_name || '' } });
+    res.status(201).json({ household: enrichHousehold(created) });
   })
 );
 
@@ -268,8 +537,21 @@ router.put(
       return res.status(403).json({ message: 'Bạn không có quyền sửa dữ liệu tại địa bàn này.' });
     }
 
-    const { code, name, type, head_name, head_phone = '', area_id, address, capacity = null, notes = '' } =
-      req.body || {};
+    const {
+      code,
+      name,
+      type,
+      head_name,
+      head_phone = '',
+      area_id,
+      address,
+      capacity = null,
+      notes = '',
+      has_children,
+      children_count,
+      children,
+    } = req.body || {};
+
     const nextAreaId = area_id ? Number(area_id) : existing.area_id;
     const areaObj = await queryOne('SELECT id, name FROM areas WHERE id = ?', [nextAreaId]);
     if (!areaObj) {
@@ -285,9 +567,28 @@ router.put(
       return res.status(409).json({ message: `Mã hộ/cơ sở "${nextCode}" đã tồn tại.` });
     }
 
+    let childNorm;
+    if (has_children !== undefined || children !== undefined || children_count !== undefined) {
+      childNorm = normalizeChildrenPayload({
+        has_children: has_children !== undefined ? has_children : existing.has_children,
+        children_count: children_count !== undefined ? children_count : existing.children_count,
+        children: children !== undefined ? children : parseChildrenJson(existing.children_json),
+      });
+      if (!childNorm.ok) {
+        return res.status(400).json({ message: childNorm.message });
+      }
+    } else {
+      childNorm = {
+        hasChildren: existing.has_children ? 1 : 0,
+        childrenCount: Number(existing.children_count || 0),
+        childrenJson: existing.children_json || '[]',
+      };
+    }
+
     await execute(
       `UPDATE households
-       SET code = ?, name = ?, type = ?, head_name = ?, head_phone = ?, area_id = ?, address = ?, capacity = ?, notes = ?,
+       SET code = ?, name = ?, type = ?, head_name = ?, head_phone = ?, area_id = ?, address = ?, capacity = ?,
+           has_children = ?, children_count = ?, children_json = ?, notes = ?,
            updated_by = ?, updated_at = ?
        WHERE id = ?`,
       [
@@ -299,6 +600,9 @@ router.put(
         areaObj.id,
         String(address ?? existing.address).trim(),
         capacity !== '' && capacity !== null && capacity !== undefined ? Number(capacity) : null,
+        childNorm.hasChildren,
+        childNorm.childrenCount,
+        childNorm.childrenJson,
         String(notes ?? existing.notes).trim(),
         req.user.id,
         getNowTimestamp(),
@@ -321,7 +625,7 @@ router.put(
       details: 'Cập nhật thông tin hộ/cơ sở lưu trú',
     });
 
-    res.json({ household: { ...updated, area: updated.area_name || '' } });
+    res.json({ household: enrichHousehold(updated) });
   })
 );
 

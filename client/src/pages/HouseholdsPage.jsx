@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowUpDown, Download, Plus, RotateCcw } from 'lucide-react';
+import { ArrowUpDown, Download, Edit3, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { apiRequest, downloadCsv } from '../api/client.js';
+import Modal from '../components/Modal.jsx';
 import { HOUSEHOLD_TYPES } from '../utils/constants.js';
 import { getEditableAreas, hasPerm } from '../utils/format.js';
 
@@ -10,11 +11,13 @@ export default function HouseholdsPage({
   syncVersion,
   onOpenHousehold,
   onAddHousehold,
+  onMutated,
 }) {
   const [filters, setFilters] = useState({
     search: '',
     area_id: 'ALL',
     type: 'ALL',
+    has_children: 'ALL',
     sortBy: 'code',
     sortDir: 'asc',
     page: 1,
@@ -25,7 +28,21 @@ export default function HouseholdsPage({
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
 
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkForm, setBulkForm] = useState({
+    type: '',
+    area_id: '',
+    capacity: '',
+    has_children: '',
+    notes: '',
+  });
+  const [bulkSaving, setBulkSaving] = useState(false);
+
   const accessibleAreas = getEditableAreas(user, areas);
+  const canEdit = hasPerm(user, 'edit');
+  const canDelete = hasPerm(user, 'delete');
+  const showSelectCol = canEdit || canDelete;
 
   const fetchHouseholds = useCallback(async () => {
     setLoading(true);
@@ -69,13 +86,73 @@ export default function HouseholdsPage({
     }
   };
 
+  const pageIds = data.items.map((h) => h.id);
+  const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id));
+
+  const toggleSelectAllPage = () => {
+    if (allPageSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  const toggleSelectRow = (id) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleBulkSave = async (e) => {
+    e.preventDefault();
+    setBulkSaving(true);
+    setError('');
+    try {
+      await apiRequest('/households/bulk-update', {
+        method: 'POST',
+        body: { ids: selectedIds, updates: bulkForm },
+      });
+      setBulkModalOpen(false);
+      setBulkForm({ type: '', area_id: '', capacity: '', has_children: '', notes: '' });
+      setSelectedIds([]);
+      await fetchHouseholds();
+      if (onMutated) onMutated();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (
+      !window.confirm(
+        `Xác nhận xóa ${selectedIds.length} hộ / cơ sở lưu trú đã chọn? Các nhân khẩu thuộc hộ sẽ được giữ lại ở trạng thái chưa gắn hộ.`
+      )
+    ) {
+      return;
+    }
+    setError('');
+    try {
+      await apiRequest('/households/bulk-delete', {
+        method: 'POST',
+        body: { ids: selectedIds },
+      });
+      setSelectedIds([]);
+      await fetchHouseholds();
+      if (onMutated) onMutated();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   return (
     <div>
       <div className="page-header">
         <div>
           <h1 className="page-title">Quản lý Hộ &amp; Cơ sở lưu trú (Tầng 2)</h1>
           <p className="page-subtitle">
-            Theo dõi các hộ gia đình, nhà trọ, khách sạn, ký túc xá và bấm vào từng dòng để xem thành viên.
+            Theo dõi hộ gia đình, chung cư, căn hộ cho thuê, khách sạn, nhà nghỉ, ký túc xá, bệnh viện và trẻ em ở cùng.
           </p>
         </div>
 
@@ -98,7 +175,7 @@ export default function HouseholdsPage({
           <label className="filter-label">Tìm kiếm</label>
           <input
             className="input"
-            placeholder="Mã hộ, tên hộ/cơ sở, chủ hộ, SĐT, địa chỉ..."
+            placeholder="Mã hộ, tên cơ sở, chủ hộ, SĐT, địa chỉ, tên/CCCD trẻ em..."
             value={filters.search}
             onChange={(e) => updateFilter({ search: e.target.value })}
           />
@@ -136,6 +213,19 @@ export default function HouseholdsPage({
           </select>
         </div>
 
+        <div className="filter-group">
+          <label className="filter-label">Trẻ em ở cùng</label>
+          <select
+            className="select"
+            value={filters.has_children}
+            onChange={(e) => updateFilter({ has_children: e.target.value })}
+          >
+            <option value="ALL">Tất cả</option>
+            <option value="1">Có trẻ em ở cùng</option>
+            <option value="0">Không có trẻ em ở cùng</option>
+          </select>
+        </div>
+
         <div style={{ alignSelf: 'flex-end' }}>
           <button
             type="button"
@@ -145,6 +235,7 @@ export default function HouseholdsPage({
                 search: '',
                 area_id: 'ALL',
                 type: 'ALL',
+                has_children: 'ALL',
                 sortBy: 'code',
                 sortDir: 'asc',
                 page: 1,
@@ -157,6 +248,33 @@ export default function HouseholdsPage({
         </div>
       </div>
 
+      {selectedIds.length > 0 ? (
+        <div className="bulk-action-bar">
+          <div style={{ fontWeight: 700, color: '#1B5E20' }}>
+            Đã chọn <strong>{selectedIds.length}</strong> hộ / cơ sở lưu trú
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedIds([])}>
+              Bỏ chọn
+            </button>
+            {canEdit ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setBulkModalOpen(true)}
+              >
+                <Edit3 size={14} /> Chỉnh sửa hàng loạt
+              </button>
+            ) : null}
+            {canDelete ? (
+              <button type="button" className="btn btn-danger btn-sm" onClick={handleBulkDelete}>
+                <Trash2 size={14} /> Xóa đã chọn
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {error ? <div className="alert-box alert-error">{error}</div> : null}
 
       <div className="card">
@@ -164,6 +282,16 @@ export default function HouseholdsPage({
           <table className="data-table">
             <thead>
               <tr>
+                {showSelectCol ? (
+                  <th style={{ width: 38 }}>
+                    <input
+                      type="checkbox"
+                      checked={allPageSelected}
+                      onChange={toggleSelectAllPage}
+                      aria-label="Chọn tất cả trên trang"
+                    />
+                  </th>
+                ) : null}
                 <th className="sortable" onClick={() => toggleSort('code')}>
                   Mã hộ <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
                 </th>
@@ -182,53 +310,76 @@ export default function HouseholdsPage({
                 <th className="sortable" onClick={() => toggleSort('resident_count')}>
                   Nhân khẩu <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
                 </th>
+                <th className="sortable" onClick={() => toggleSort('children_count')}>
+                  Trẻ em ở cùng <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
+                </th>
                 <th>Cảnh báo hạn</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 9 : 8} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
                     Đang tải danh sách hộ...
                   </td>
                 </tr>
               ) : data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 9 : 8} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
                     Không tìm thấy hộ hoặc cơ sở lưu trú phù hợp.
                   </td>
                 </tr>
               ) : (
-                data.items.map((h) => (
-                  <tr key={h.id} className="clickable-row" onClick={() => onOpenHousehold(h.id)}>
-                    <td style={{ fontWeight: 700, color: '#1B5E20' }}>{h.code}</td>
-                    <td>
-                      <div style={{ fontWeight: 600 }}>{h.name}</div>
-                    </td>
-                    <td>
-                      <span className="badge badge-type">{h.type}</span>
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 500 }}>{h.head_name}</div>
-                      <div style={{ fontSize: 11.5, color: '#647868' }}>{h.head_phone || '—'}</div>
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 500 }}>{h.area}</div>
-                      <div style={{ fontSize: 11.5, color: '#647868' }}>{h.address}</div>
-                    </td>
-                    <td style={{ fontWeight: 700 }}>
-                      {h.resident_count}
-                      {h.capacity ? <span style={{ color: '#647868', fontWeight: 400 }}> / {h.capacity}</span> : ''}
-                    </td>
-                    <td>
-                      {h.alert_count > 0 ? (
-                        <span className="badge badge-warning">{h.alert_count} hồ sơ cần chú ý</span>
-                      ) : (
-                        <span className="badge badge-valid">Ổn định</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                data.items.map((h) => {
+                  const checked = selectedIds.includes(h.id);
+                  return (
+                    <tr key={h.id} className="clickable-row" onClick={() => onOpenHousehold(h.id)}>
+                      {showSelectCol ? (
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSelectRow(h.id)}
+                            aria-label={`Chọn ${h.name}`}
+                          />
+                        </td>
+                      ) : null}
+                      <td style={{ fontWeight: 700, color: '#1B5E20' }}>{h.code}</td>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{h.name}</div>
+                      </td>
+                      <td>
+                        <span className="badge badge-type">{h.type}</span>
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 500 }}>{h.head_name}</div>
+                        <div style={{ fontSize: 11.5, color: '#647868' }}>{h.head_phone || '—'}</div>
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 500 }}>{h.area}</div>
+                        <div style={{ fontSize: 11.5, color: '#647868' }}>{h.address}</div>
+                      </td>
+                      <td style={{ fontWeight: 700 }}>
+                        {h.resident_count}
+                        {h.capacity ? <span style={{ color: '#647868', fontWeight: 400 }}> / {h.capacity}</span> : ''}
+                      </td>
+                      <td>
+                        {h.has_children ? (
+                          <span className="badge badge-warning">Có {h.children_count} trẻ</span>
+                        ) : (
+                          <span className="badge badge-neutral">Không</span>
+                        )}
+                      </td>
+                      <td>
+                        {h.alert_count > 0 ? (
+                          <span className="badge badge-warning">{h.alert_count} hồ sơ cần chú ý</span>
+                        ) : (
+                          <span className="badge badge-valid">Ổn định</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -261,6 +412,96 @@ export default function HouseholdsPage({
           </div>
         </div>
       </div>
+
+      {bulkModalOpen ? (
+        <Modal
+          title={`Chỉnh sửa hàng loạt (${selectedIds.length} hộ / cơ sở)`}
+          onClose={() => setBulkModalOpen(false)}
+          maxWidth={560}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setBulkModalOpen(false)}>
+                Hủy
+              </button>
+              <button type="submit" form="bulk-hh-form" className="btn btn-primary" disabled={bulkSaving}>
+                {bulkSaving ? 'Đang cập nhật...' : 'Áp dụng cho các mục đã chọn'}
+              </button>
+            </>
+          }
+        >
+          <div className="alert-box alert-warning" style={{ marginBottom: 14 }}>
+            Chỉ những trường bạn chọn/nhập bên dưới mới được cập nhật. Các trường để trống sẽ giữ nguyên dữ liệu hiện tại.
+          </div>
+          <form id="bulk-hh-form" onSubmit={handleBulkSave} className="form-grid">
+            <div className="form-field">
+              <label className="form-label">Đổi loại hình cơ sở</label>
+              <select
+                className="select"
+                value={bulkForm.type}
+                onChange={(e) => setBulkForm({ ...bulkForm, type: e.target.value })}
+              >
+                <option value="">-- Giữ nguyên --</option>
+                {HOUSEHOLD_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Chuyển địa bàn quản lý</label>
+              <select
+                className="select"
+                value={bulkForm.area_id}
+                onChange={(e) => setBulkForm({ ...bulkForm, area_id: e.target.value })}
+              >
+                <option value="">-- Giữ nguyên --</option>
+                {accessibleAreas.map((a) => (
+                  <option key={a.id} value={String(a.id)}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Cập nhật sức chứa tối đa</label>
+              <input
+                type="number"
+                min="1"
+                className="input"
+                value={bulkForm.capacity}
+                onChange={(e) => setBulkForm({ ...bulkForm, capacity: e.target.value })}
+                placeholder="Để trống nếu giữ nguyên"
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Trạng thái trẻ em ở cùng</label>
+              <select
+                className="select"
+                value={bulkForm.has_children}
+                onChange={(e) => setBulkForm({ ...bulkForm, has_children: e.target.value })}
+              >
+                <option value="">-- Giữ nguyên --</option>
+                <option value="0">Không có trẻ em ở cùng</option>
+              </select>
+            </div>
+
+            <div className="form-field full">
+              <label className="form-label">Ghi chú chung</label>
+              <textarea
+                className="textarea"
+                rows={2}
+                value={bulkForm.notes}
+                onChange={(e) => setBulkForm({ ...bulkForm, notes: e.target.value })}
+                placeholder="Để trống nếu giữ nguyên ghi chú cũ"
+              />
+            </div>
+          </form>
+        </Modal>
+      ) : null}
     </div>
   );
 }

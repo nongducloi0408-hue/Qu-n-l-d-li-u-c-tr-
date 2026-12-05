@@ -193,10 +193,12 @@ export default function App() {
             <ResidentsPage
               user={user}
               areas={areas}
+              households={householdOptions}
               syncVersion={syncVersion}
               filters={residentFilters}
               onFiltersChange={setResidentFilters}
               onOpenResident={(id) => setOpenResidentId(id)}
+              onMutated={triggerSync}
               onAddResident={(defaultHh, defaultSubjectType = 'vietnamese') =>
                 setResidentFormState({
                   resident: null,
@@ -214,6 +216,7 @@ export default function App() {
               syncVersion={syncVersion}
               onOpenHousehold={(id) => setOpenHouseholdId(id)}
               onAddHousehold={() => setHouseholdFormState({ household: null })}
+              onMutated={triggerSync}
             />
           ) : null}
 
@@ -233,6 +236,7 @@ export default function App() {
               syncVersion={syncVersion}
               initialCategory={foreignerCatFilter}
               onOpenResident={(id) => setOpenResidentId(id)}
+              onMutated={triggerSync}
               onAddForeigner={(catCode) =>
                 setResidentFormState({
                   resident: null,

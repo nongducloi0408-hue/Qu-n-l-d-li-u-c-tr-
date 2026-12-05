@@ -69,20 +69,23 @@ model User {
 }
 
 model Household {
-  id        Int              @id @default(autoincrement())
-  code      String           @unique
-  name      String
-  type      String
-  headName  String           @map("head_name")
-  headPhone String           @default("") @map("head_phone")
-  areaId    Int?             @map("area_id")
-  address   String
-  capacity  Int?
-  notes     String           @default("")
-  createdBy Int?             @map("created_by")
-  updatedBy Int?             @map("updated_by")
-  createdAt DateTime         @default(now()) @map("created_at")
-  updatedAt DateTime         @default(now()) @updatedAt @map("updated_at")
+  id            Int              @id @default(autoincrement())
+  code          String           @unique
+  name          String
+  type          String
+  headName      String           @map("head_name")
+  headPhone     String           @default("") @map("head_phone")
+  areaId        Int?             @map("area_id")
+  address       String
+  capacity      Int?
+  hasChildren   Int              @default(0) @map("has_children")
+  childrenCount Int              @default(0) @map("children_count")
+  childrenJson  String           @default("[]") @map("children_json")
+  notes         String           @default("")
+  createdBy     Int?             @map("created_by")
+  updatedBy     Int?             @map("updated_by")
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @default(now()) @updatedAt @map("updated_at")
 
   area      Area?            @relation(fields: [areaId], references: [id], onDelete: Restrict)
   creator   User?            @relation("HouseholdCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)

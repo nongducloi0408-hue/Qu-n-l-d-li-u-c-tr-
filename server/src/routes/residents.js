@@ -1,7 +1,7 @@
 import express from 'express';
 import { execute, queryAll, queryOne, runTransaction } from '../db/adapter.js';
 import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
-import { buildAreaFilter, canAccessArea, requirePermission } from '../middleware/rbac.js';
+import { buildAreaFilter, canAccessArea, hasPermission, requireAnyPermission, requirePermission } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import {
@@ -197,6 +197,209 @@ router.get(
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="danh-sach-nhan-khau.csv"');
     res.send(csv);
+  })
+);
+
+router.post(
+  '/bulk-update',
+  requireAnyPermission(['edit', 'renew']),
+  asyncHandler(async (req, res) => {
+    const { ids, updates = {} } = req.body || {};
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ message: 'Vui lòng chọn ít nhất một hồ sơ để chỉnh sửa.' });
+    }
+
+    const numericIds = Array.from(new Set(ids.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)));
+    if (numericIds.length === 0) {
+      return res.status(400).json({ message: 'Danh sách ID không hợp lệ.' });
+    }
+
+    const hasEditFields =
+      Boolean(updates.area_id) ||
+      updates.household_id !== undefined ||
+      Boolean(updates.residence_type) ||
+      Boolean(updates.foreigner_category) ||
+      Boolean(updates.work_permit_status) ||
+      Boolean(updates.declaration_status);
+    if (hasEditFields && !hasPermission(req.user, 'edit')) {
+      return res.status(403).json({ message: 'Tài khoản không có quyền chỉnh sửa trường hành chính (edit).' });
+    }
+
+    let targetArea = null;
+    if (updates.area_id) {
+      targetArea = await queryOne('SELECT id, name FROM areas WHERE id = ?', [Number(updates.area_id)]);
+      if (!targetArea) {
+        return res.status(400).json({ message: 'Địa bàn đích không tồn tại.' });
+      }
+      if (!canAccessArea(req.user, targetArea.id)) {
+        return res.status(403).json({ message: `Bạn không có quyền chuyển hồ sơ sang "${targetArea.name}".` });
+      }
+    }
+
+    let targetHousehold = null;
+    if (updates.household_id !== undefined && updates.household_id !== '' && updates.household_id !== null) {
+      targetHousehold = await queryOne(
+        `SELECT h.id, h.area_id, a.name AS area_name FROM households h LEFT JOIN areas a ON h.area_id = a.id WHERE h.id = ?`,
+        [Number(updates.household_id)]
+      );
+      if (!targetHousehold) {
+        return res.status(400).json({ message: 'Hộ / Cơ sở lưu trú đích không tồn tại.' });
+      }
+      if (!canAccessArea(req.user, targetHousehold.area_id)) {
+        return res.status(403).json({ message: `Hộ thuộc "${targetHousehold.area_name}" nằm ngoài phạm vi phụ trách.` });
+      }
+    }
+
+    let cleanExpiry = undefined;
+    if (updates.expiry_date) {
+      cleanExpiry = normalizeDateToIso(updates.expiry_date);
+      if (!cleanExpiry) {
+        return res.status(400).json({ message: 'Ngày hết hạn mới không hợp lệ (dd/mm/yyyy).' });
+      }
+    }
+
+    const placeholders = numericIds.map(() => '?').join(', ');
+    const existingRows = await queryAll(
+      `SELECT r.*, a.name AS area_name FROM residents r LEFT JOIN areas a ON r.area_id = a.id WHERE r.id IN (${placeholders})`,
+      numericIds
+    );
+    if (existingRows.length === 0) {
+      return res.status(404).json({ message: 'Không tìm thấy hồ sơ nhân khẩu nào.' });
+    }
+
+    for (const row of existingRows) {
+      if (!canAccessArea(req.user, row.area_id)) {
+        return res.status(403).json({
+          message: `Hồ sơ "${row.full_name}" thuộc "${row.area_name}" nằm ngoài phạm vi phụ trách của bạn.`,
+        });
+      }
+    }
+
+    const now = getNowTimestamp();
+    const today = getTodayIso();
+
+    await runTransaction(async () => {
+      for (const row of existingRows) {
+        const nextAreaId = targetArea ? targetArea.id : row.area_id;
+        const nextHhId =
+          updates.household_id === '__CLEAR__'
+            ? null
+            : targetHousehold
+            ? targetHousehold.id
+            : row.household_id;
+        const nextResType = updates.residence_type || row.residence_type;
+        const nextResStatus = updates.residence_status || row.residence_status;
+        const nextExpiry = cleanExpiry !== undefined ? cleanExpiry : row.expiry_date;
+        const nextCat =
+          row.subject_type === 'foreigner' && updates.foreigner_category
+            ? updates.foreigner_category
+            : row.foreigner_category;
+        const nextWp =
+          row.subject_type === 'foreigner' && updates.work_permit_status
+            ? updates.work_permit_status
+            : row.work_permit_status;
+        const nextDecl =
+          row.subject_type === 'foreigner' && updates.declaration_status
+            ? updates.declaration_status
+            : row.declaration_status;
+
+        await execute(
+          `UPDATE residents
+           SET area_id = ?, household_id = ?, residence_type = ?, residence_status = ?, expiry_date = ?,
+               foreigner_category = ?, work_permit_status = ?, declaration_status = ?,
+               updated_by = ?, updated_at = ?
+           WHERE id = ?`,
+          [
+            nextAreaId,
+            nextHhId,
+            nextResType,
+            nextResStatus,
+            nextExpiry,
+            nextCat,
+            nextWp,
+            nextDecl,
+            req.user.id,
+            now,
+            row.id,
+          ]
+        );
+
+        const eventType = cleanExpiry !== undefined ? 'Gia hạn' : 'Cập nhật thông tin';
+        await execute(
+          `INSERT INTO residence_events (
+            resident_id, household_id, area_id, event_type, event_date, previous_expiry, new_expiry, description, performed_by, performed_by_name, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            row.id,
+            nextHhId,
+            nextAreaId,
+            eventType,
+            today,
+            row.expiry_date,
+            nextExpiry,
+            'Cập nhật hàng loạt hồ sơ cư trú',
+            req.user.id,
+            req.user.full_name,
+            now,
+          ]
+        );
+      }
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'UPDATE',
+      entityType: 'resident',
+      entityLabel: `Cập nhật hàng loạt ${existingRows.length} nhân khẩu`,
+      details: `Hồ sơ: ${existingRows.map((r) => r.full_name).slice(0, 8).join(', ')}${
+        existingRows.length > 8 ? '...' : ''
+      }`,
+    });
+
+    res.json({ updatedCount: existingRows.length, message: `Đã cập nhật ${existingRows.length} hồ sơ.` });
+  })
+);
+
+router.post(
+  '/bulk-delete',
+  requirePermission('delete'),
+  asyncHandler(async (req, res) => {
+    const { ids } = req.body || {};
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ message: 'Vui lòng chọn ít nhất một hồ sơ để xóa.' });
+    }
+
+    const numericIds = Array.from(new Set(ids.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)));
+    const placeholders = numericIds.map(() => '?').join(', ');
+    const existingRows = await queryAll(
+      `SELECT r.*, a.name AS area_name FROM residents r LEFT JOIN areas a ON r.area_id = a.id WHERE r.id IN (${placeholders})`,
+      numericIds
+    );
+    if (existingRows.length === 0) {
+      return res.status(404).json({ message: 'Không tìm thấy hồ sơ nào để xóa.' });
+    }
+
+    for (const row of existingRows) {
+      if (!canAccessArea(req.user, row.area_id)) {
+        return res.status(403).json({
+          message: `Bạn không có quyền xóa hồ sơ "${row.full_name}" tại "${row.area_name}".`,
+        });
+      }
+    }
+
+    await runTransaction(async () => {
+      await execute(`DELETE FROM residents WHERE id IN (${placeholders})`, numericIds);
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'DELETE',
+      entityType: 'resident',
+      entityLabel: `Xóa hàng loạt ${existingRows.length} nhân khẩu`,
+      details: `Đã xóa: ${existingRows.map((r) => `${r.full_name} (${r.id_number})`).slice(0, 8).join(', ')}`,
+    });
+
+    res.json({ deletedCount: existingRows.length, message: `Đã xóa ${existingRows.length} hồ sơ nhân khẩu.` });
   })
 );
 

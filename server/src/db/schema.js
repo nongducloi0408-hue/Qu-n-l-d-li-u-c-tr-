@@ -3,7 +3,7 @@ import { inferForeignerCategory } from '../utils/status.js';
 
 async function ensureColumns() {
   const pg = isPostgres();
-  const extraCols = [
+  const residentExtraCols = [
     { name: 'job_position', def: "TEXT DEFAULT ''" },
     { name: 'workplace', def: "TEXT DEFAULT ''" },
     { name: 'workplace_address', def: "TEXT DEFAULT ''" },
@@ -11,16 +11,33 @@ async function ensureColumns() {
     { name: 'foreigner_category', def: "TEXT DEFAULT ''" },
   ];
 
+  const householdExtraCols = [
+    { name: 'has_children', def: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'children_count', def: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'children_json', def: "TEXT NOT NULL DEFAULT '[]'" },
+  ];
+
   if (pg) {
-    for (const col of extraCols) {
+    for (const col of residentExtraCols) {
       await execScript(`ALTER TABLE residents ADD COLUMN IF NOT EXISTS ${col.name} ${col.def};`);
     }
+    for (const col of householdExtraCols) {
+      await execScript(`ALTER TABLE households ADD COLUMN IF NOT EXISTS ${col.name} ${col.def};`);
+    }
   } else {
-    const existing = await queryAll('PRAGMA table_info(residents)');
-    const colNames = new Set(existing.map((c) => c.name));
-    for (const col of extraCols) {
-      if (!colNames.has(col.name)) {
+    const existingRes = await queryAll('PRAGMA table_info(residents)');
+    const resColNames = new Set(existingRes.map((c) => c.name));
+    for (const col of residentExtraCols) {
+      if (!resColNames.has(col.name)) {
         await execScript(`ALTER TABLE residents ADD COLUMN ${col.name} ${col.def};`);
+      }
+    }
+
+    const existingHh = await queryAll('PRAGMA table_info(households)');
+    const hhColNames = new Set(existingHh.map((c) => c.name));
+    for (const col of householdExtraCols) {
+      if (!hhColNames.has(col.name)) {
+        await execScript(`ALTER TABLE households ADD COLUMN ${col.name} ${col.def};`);
       }
     }
   }
@@ -99,6 +116,9 @@ export async function createSchema() {
       area_id INTEGER REFERENCES areas(id) ON DELETE RESTRICT,
       address TEXT NOT NULL,
       capacity INTEGER DEFAULT NULL,
+      has_children INTEGER NOT NULL DEFAULT 0,
+      children_count INTEGER NOT NULL DEFAULT 0,
+      children_json TEXT NOT NULL DEFAULT '[]',
       notes TEXT DEFAULT '',
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,

@@ -119,6 +119,91 @@ router.put(
   })
 );
 
+router.post(
+  '/bulk-update',
+  requireAnyPermission(['manage_areas', 'manage_users']),
+  asyncHandler(async (req, res) => {
+    const { ids, updates = {} } = req.body || {};
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ message: 'Vui lòng chọn ít nhất một địa bàn.' });
+    }
+    const numericIds = Array.from(new Set(ids.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)));
+    const placeholders = numericIds.map(() => '?').join(', ');
+    const rows = await queryAll(`SELECT * FROM areas WHERE id IN (${placeholders})`, numericIds);
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'Không tìm thấy địa bàn nào.' });
+    }
+
+    const now = getNowTimestamp();
+    await runTransaction(async () => {
+      for (const row of rows) {
+        const nextActive = updates.is_active !== undefined ? (updates.is_active ? 1 : 0) : row.is_active;
+        const nextDesc =
+          updates.description !== undefined && updates.description !== ''
+            ? String(updates.description).trim()
+            : row.description;
+        await execute('UPDATE areas SET is_active = ?, description = ?, updated_at = ? WHERE id = ?', [
+          nextActive,
+          nextDesc,
+          now,
+          row.id,
+        ]);
+      }
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'UPDATE',
+      entityType: 'area',
+      entityLabel: `Cập nhật hàng loạt ${rows.length} địa bàn`,
+      details: rows.map((r) => r.name).join(', '),
+    });
+
+    res.json({ updatedCount: rows.length, message: `Đã cập nhật ${rows.length} địa bàn.` });
+  })
+);
+
+router.post(
+  '/bulk-delete',
+  requirePermission('manage_areas'),
+  asyncHandler(async (req, res) => {
+    const { ids } = req.body || {};
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ message: 'Vui lòng chọn ít nhất một địa bàn để xóa.' });
+    }
+    const numericIds = Array.from(new Set(ids.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)));
+    const placeholders = numericIds.map(() => '?').join(', ');
+    const rows = await queryAll(`SELECT * FROM areas WHERE id IN (${placeholders})`, numericIds);
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'Không tìm thấy địa bàn.' });
+    }
+
+    for (const row of rows) {
+      const hhCount = await queryOne('SELECT COUNT(*) AS count FROM households WHERE area_id = ?', [row.id]);
+      const resCount = await queryOne('SELECT COUNT(*) AS count FROM residents WHERE area_id = ?', [row.id]);
+      if (Number(hhCount?.count || 0) > 0 || Number(resCount?.count || 0) > 0) {
+        return res.status(400).json({
+          message: `Địa bàn "${row.name}" đang có hộ hoặc nhân khẩu trực thuộc, không thể xóa.`,
+        });
+      }
+    }
+
+    await runTransaction(async () => {
+      await execute(`DELETE FROM areas WHERE id IN (${placeholders})`, numericIds);
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'DELETE',
+      entityType: 'area',
+      entityLabel: `Xóa hàng loạt ${rows.length} địa bàn`,
+      details: rows.map((r) => r.name).join(', '),
+    });
+
+    res.json({ deletedCount: rows.length, message: `Đã xóa ${rows.length} địa bàn.` });
+  })
+);
+
 router.put(
   '/:id',
   requireAnyPermission(['manage_areas', 'manage_users']),
