@@ -1,0 +1,869 @@
+import express from 'express';
+import { execute, queryAll, queryOne, runTransaction } from '../db/adapter.js';
+import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
+import { buildAreaFilter, canAccessArea, requirePermission } from '../middleware/rbac.js';
+import { logAudit } from '../utils/audit.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import {
+  buildCsv,
+  enrichResident,
+  formatDateVi,
+  getNowTimestamp,
+  getTodayIso,
+  inferForeignerCategory,
+  normalizeDateToIso,
+} from '../utils/status.js';
+
+const router = express.Router();
+
+router.use(authenticateToken, requireActiveUser);
+
+async function queryFilteredResidents(user, query) {
+  const {
+    search = '',
+    subject_type = '',
+    foreigner_category = '',
+    work_permit_status = '',
+    residence_type = '',
+    residence_status = '',
+    area_id = '',
+    validity_status = '',
+    household_id = '',
+    sortBy = 'created_at',
+    sortDir = 'desc',
+  } = query;
+
+  const areaFilter = buildAreaFilter(user, 'r.area_id');
+  const conditions = [areaFilter.clause];
+  const params = [...areaFilter.params];
+
+  if (subject_type && subject_type !== 'ALL') {
+    conditions.push('r.subject_type = ?');
+    params.push(subject_type);
+  }
+  if (foreigner_category && foreigner_category !== 'ALL') {
+    conditions.push('r.foreigner_category = ?');
+    params.push(foreigner_category);
+  }
+  if (work_permit_status && work_permit_status !== 'ALL') {
+    conditions.push('r.work_permit_status = ?');
+    params.push(work_permit_status);
+  }
+  if (area_id && area_id !== 'ALL') {
+    conditions.push('r.area_id = ?');
+    params.push(Number(area_id));
+  }
+  if (residence_type && residence_type !== 'ALL') {
+    conditions.push('r.residence_type = ?');
+    params.push(residence_type);
+  }
+  if (residence_status && residence_status !== 'ALL') {
+    conditions.push('r.residence_status = ?');
+    params.push(residence_status);
+  }
+  if (household_id) {
+    conditions.push('r.household_id = ?');
+    params.push(Number(household_id));
+  }
+  if (String(search).trim()) {
+    const q = `%${String(search).trim().toLowerCase()}%`;
+    conditions.push(
+      `(lower(r.full_name) LIKE ? OR lower(r.id_number) LIKE ? OR lower(r.address) LIKE ? OR lower(r.phone) LIKE ? OR lower(r.hometown) LIKE ? OR lower(r.nationality) LIKE ? OR lower(r.visa_number) LIKE ? OR lower(r.sponsor_name) LIKE ? OR lower(r.occupation) LIKE ? OR lower(r.job_position) LIKE ? OR lower(r.workplace) LIKE ? OR lower(r.workplace_address) LIKE ? OR lower(COALESCE(h.name, '')) LIKE ?)`
+    );
+    params.push(q, q, q, q, q, q, q, q, q, q, q, q, q);
+  }
+
+  const raw = await queryAll(
+    `SELECT r.*, h.name AS household_name, h.code AS household_code, a.name AS area_name
+     FROM residents r
+     LEFT JOIN households h ON r.household_id = h.id
+     LEFT JOIN areas a ON r.area_id = a.id
+     WHERE ${conditions.join(' AND ')}`,
+    params
+  );
+
+  let items = raw.map(enrichResident);
+
+  if (validity_status && validity_status !== 'ALL') {
+    if (validity_status === 'all_alerts') {
+      items = items.filter((r) => r.validity_status === 'expiring' || r.validity_status === 'expired');
+    } else {
+      items = items.filter((r) => r.validity_status === validity_status);
+    }
+  }
+
+  const dir = String(sortDir).toLowerCase() === 'asc' ? 1 : -1;
+  items.sort((a, b) => {
+    let va = a[sortBy];
+    let vb = b[sortBy];
+
+    if (sortBy === 'expiry_date' || sortBy === 'nearest_expiry_date') {
+      va = va || '9999-12-31';
+      vb = vb || '9999-12-31';
+    } else if (sortBy === 'days_remaining') {
+      va = va ?? 999999;
+      vb = vb ?? 999999;
+    }
+
+    if (va === null || va === undefined) va = '';
+    if (vb === null || vb === undefined) vb = '';
+
+    if (typeof va === 'number' && typeof vb === 'number') {
+      return (va - vb) * dir;
+    }
+    return String(va).localeCompare(String(vb), 'vi') * dir;
+  });
+
+  return items;
+}
+
+router.get(
+  '/',
+  requirePermission('view'),
+  asyncHandler(async (req, res) => {
+    const rows = await queryFilteredResidents(req.user, req.query);
+    const page = Math.max(1, Number(req.query.page || 1));
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit || 15)));
+    const total = rows.length;
+    const start = (page - 1) * limit;
+    const items = rows.slice(start, start + limit);
+
+    res.json({
+      items,
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    });
+  })
+);
+
+router.get(
+  '/export',
+  requirePermission('export'),
+  asyncHandler(async (req, res) => {
+    const rows = await queryFilteredResidents(req.user, req.query);
+    const csv = buildCsv(
+      [
+        {
+          key: 'subject_type',
+          label: 'Phân loại đối tượng',
+          accessor: (r) => (r.subject_type === 'foreigner' ? 'Người nước ngoài' : 'Công dân Việt Nam'),
+        },
+        { key: 'full_name', label: 'Họ và tên' },
+        { key: 'dob', label: 'Ngày sinh', accessor: (r) => formatDateVi(r.dob) },
+        { key: 'gender', label: 'Giới tính' },
+        { key: 'id_type', label: 'Loại giấy tờ' },
+        { key: 'id_number', label: 'Số CCCD / Hộ chiếu' },
+        { key: 'nationality', label: 'Quốc tịch' },
+        { key: 'phone', label: 'Số điện thoại' },
+        { key: 'hometown', label: 'Quê quán' },
+        { key: 'permanent_address', label: 'Nơi ĐK thường trú gốc' },
+        { key: 'occupation', label: 'Nghề nghiệp' },
+        { key: 'job_position', label: 'Chức vụ' },
+        { key: 'workplace', label: 'Nơi làm việc' },
+        { key: 'workplace_address', label: 'Địa chỉ nơi làm việc' },
+        { key: 'work_permit_status', label: 'Giấy phép lao động (GPLĐ)' },
+        { key: 'foreigner_category', label: 'Phân loại 04 diện (NNN)' },
+        { key: 'household_name', label: 'Hộ / Cơ sở lưu trú' },
+        { key: 'relationship', label: 'Quan hệ với chủ hộ' },
+        { key: 'sponsor_name', label: 'Người bảo lãnh / Cơ sở tiếp nhận' },
+        { key: 'area', label: 'Khu vực địa bàn' },
+        { key: 'address', label: 'Địa chỉ cư trú' },
+        { key: 'residence_type', label: 'Loại hình cư trú' },
+        { key: 'stay_reason', label: 'Lý do tạm trú / Mục đích' },
+        { key: 'visa_type', label: 'Loại Visa / Thẻ tạm trú' },
+        { key: 'visa_number', label: 'Số Visa / TRC' },
+        { key: 'visa_expiry_date', label: 'Hạn Visa / TRC', accessor: (r) => formatDateVi(r.visa_expiry_date) },
+        { key: 'entry_date', label: 'Ngày nhập cảnh', accessor: (r) => formatDateVi(r.entry_date) },
+        { key: 'entry_port', label: 'Cửa khẩu nhập cảnh' },
+        { key: 'declaration_status', label: 'Trạng thái khai báo' },
+        { key: 'residence_status', label: 'Trạng thái cư trú' },
+        { key: 'registration_date', label: 'Ngày đăng ký / Ngày đến', accessor: (r) => formatDateVi(r.registration_date) },
+        { key: 'expiry_date', label: 'Ngày hết hạn cư trú', accessor: (r) => formatDateVi(r.expiry_date) },
+        { key: 'validity_label', label: 'Tình trạng hạn' },
+      ],
+      rows
+    );
+
+    await logAudit({
+      user: req.user,
+      action: 'EXPORT',
+      entityType: 'resident',
+      entityLabel: `Xuất CSV ${rows.length} nhân khẩu`,
+      details: `Bộ lọc: ${JSON.stringify(req.query)}`,
+    });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="danh-sach-nhan-khau.csv"');
+    res.send(csv);
+  })
+);
+
+router.get(
+  '/:id',
+  requirePermission('view'),
+  asyncHandler(async (req, res) => {
+    const row = await queryOne(
+      `SELECT r.*, h.name AS household_name, h.code AS household_code, h.type AS household_type,
+              h.head_name AS household_head_name, a.name AS area_name
+       FROM residents r
+       LEFT JOIN households h ON r.household_id = h.id
+       LEFT JOIN areas a ON r.area_id = a.id
+       WHERE r.id = ?`,
+      [req.params.id]
+    );
+
+    if (!row) {
+      return res.status(404).json({ message: 'Không tìm thấy hồ sơ nhân khẩu.' });
+    }
+    if (!canAccessArea(req.user, row.area_id)) {
+      return res.status(403).json({ message: 'Bạn không có quyền xem hồ sơ tại địa bàn này.' });
+    }
+
+    const events = await queryAll(
+      `SELECT e.*, a.name AS area_name
+       FROM residence_events e
+       LEFT JOIN areas a ON e.area_id = a.id
+       WHERE e.resident_id = ?
+       ORDER BY e.event_date DESC, e.id DESC`,
+      [row.id]
+    );
+
+    res.json({
+      resident: enrichResident(row),
+      events: events.map((ev) => ({ ...ev, area: ev.area_name || '' })),
+    });
+  })
+);
+
+router.post(
+  '/',
+  requirePermission('create'),
+  asyncHandler(async (req, res) => {
+    const body = req.body || {};
+    const subjectType = body.subject_type === 'foreigner' ? 'foreigner' : 'vietnamese';
+    const {
+      household_id = null,
+      full_name,
+      dob,
+      gender = 'Nam',
+      id_number,
+      id_type,
+      phone = '',
+      area_id,
+      address,
+      residence_type,
+      residence_status = 'Đang cư trú',
+      registration_date = getTodayIso(),
+      expiry_date = null,
+      notes = '',
+      // VN
+      hometown = '',
+      permanent_address = '',
+      occupation = '',
+      relationship = 'Thành viên',
+      stay_reason = '',
+      // Foreigner
+      nationality = '',
+      passport_expiry_date = null,
+      visa_type = '',
+      visa_number = '',
+      visa_expiry_date = null,
+      entry_date = null,
+      entry_port = '',
+      sponsor_name = '',
+      sponsor_phone = '',
+      declaration_status = 'Đã khai báo',
+      job_position = '',
+      workplace = '',
+      workplace_address = '',
+      work_permit_status = '',
+      foreigner_category = '',
+    } = body;
+
+    if (!full_name || !dob || !id_number || !area_id || !address) {
+      return res.status(400).json({
+        message: 'Vui lòng nhập đầy đủ họ tên, ngày sinh, số CCCD/Hộ chiếu, địa bàn quản lý và địa chỉ.',
+      });
+    }
+
+    const cleanDob = normalizeDateToIso(dob);
+    if (!cleanDob) {
+      return res.status(400).json({
+        message: 'Ngày sinh không hợp lệ. Vui lòng nhập theo định dạng ngày/tháng/năm (dd/mm/yyyy).',
+      });
+    }
+    const cleanRegDate = normalizeDateToIso(registration_date) || getTodayIso();
+    const cleanExpiryInput = expiry_date ? normalizeDateToIso(expiry_date) : null;
+    const cleanPassportExp = passport_expiry_date ? normalizeDateToIso(passport_expiry_date) : null;
+    const cleanVisaExp = visa_expiry_date ? normalizeDateToIso(visa_expiry_date) : null;
+    const cleanEntryDate = entry_date ? normalizeDateToIso(entry_date) : null;
+
+    const finalIdType = subjectType === 'foreigner' ? 'Hộ chiếu' : id_type || 'CCCD';
+    const finalResType =
+      residence_type || (subjectType === 'foreigner' ? 'Tạm trú' : 'Tạm trú');
+
+    if (subjectType === 'foreigner' && !String(nationality).trim()) {
+      return res.status(400).json({ message: 'Vui lòng nhập quốc tịch cho hồ sơ Người nước ngoài.' });
+    }
+
+    const areaObj = await queryOne('SELECT id, name FROM areas WHERE id = ?', [Number(area_id)]);
+    if (!areaObj) {
+      return res.status(400).json({ message: 'Khu vực địa bàn không tồn tại.' });
+    }
+    if (!canAccessArea(req.user, areaObj.id)) {
+      return res.status(403).json({ message: `Bạn không có quyền thêm nhân khẩu tại "${areaObj.name}".` });
+    }
+
+    const cleanIdNum = String(id_number).trim().toUpperCase();
+    const dup = await queryOne('SELECT id FROM residents WHERE upper(id_number) = ?', [cleanIdNum]);
+    if (dup) {
+      return res.status(409).json({ message: `Số CCCD/Hộ chiếu "${cleanIdNum}" đã tồn tại trong hệ thống.` });
+    }
+
+    let finalHouseholdId = household_id ? Number(household_id) : null;
+    if (finalHouseholdId) {
+      const hh = await queryOne(
+        `SELECT h.id, h.area_id, a.name AS area_name
+         FROM households h LEFT JOIN areas a ON h.area_id = a.id WHERE h.id = ?`,
+        [finalHouseholdId]
+      );
+      if (!hh) {
+        return res.status(400).json({ message: 'Hộ / Cơ sở lưu trú được chọn không tồn tại.' });
+      }
+      if (!canAccessArea(req.user, hh.area_id)) {
+        return res.status(403).json({
+          message: `Hộ thuộc "${hh.area_name}" nằm ngoài phạm vi phụ trách của bạn.`,
+        });
+      }
+    }
+
+    const cleanExpiry = finalResType === 'Thường trú' && !cleanExpiryInput ? null : cleanExpiryInput;
+    const finalForeignerCategory =
+      subjectType === 'foreigner'
+        ? String(foreigner_category || '').trim() ||
+          inferForeignerCategory({
+            visa_type,
+            residence_type: finalResType,
+            sponsor_name,
+            stay_reason,
+            registration_date: cleanRegDate,
+            expiry_date: cleanExpiry,
+          })
+        : '';
+    const now = getNowTimestamp();
+
+    const createdId = await runTransaction(async () => {
+      const result = await execute(
+        `INSERT INTO residents (
+          subject_type, household_id, full_name, dob, gender, id_type, id_number, phone,
+          area_id, address, residence_type, residence_status, registration_date, expiry_date, notes,
+          hometown, permanent_address, occupation, relationship, stay_reason,
+          nationality, passport_expiry_date, visa_type, visa_number, visa_expiry_date,
+          entry_date, entry_port, sponsor_name, sponsor_phone, declaration_status,
+          job_position, workplace, workplace_address, work_permit_status, foreigner_category,
+          created_by, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          subjectType,
+          finalHouseholdId,
+          String(full_name).trim(),
+          cleanDob,
+          gender,
+          finalIdType,
+          cleanIdNum,
+          String(phone || '').trim(),
+          areaObj.id,
+          String(address).trim(),
+          finalResType,
+          residence_status,
+          cleanRegDate,
+          cleanExpiry,
+          String(notes || '').trim(),
+          subjectType === 'vietnamese' ? String(hometown || '').trim() : '',
+          subjectType === 'vietnamese' ? String(permanent_address || '').trim() : '',
+          String(occupation || '').trim(),
+          subjectType === 'vietnamese' ? String(relationship || 'Thành viên').trim() : 'Khách lưu trú',
+          String(stay_reason || '').trim(),
+          subjectType === 'foreigner' ? String(nationality || '').trim() : 'Việt Nam',
+          subjectType === 'foreigner' ? cleanPassportExp : null,
+          subjectType === 'foreigner' ? String(visa_type || '').trim() : '',
+          subjectType === 'foreigner' ? String(visa_number || '').trim().toUpperCase() : '',
+          subjectType === 'foreigner' ? cleanVisaExp : null,
+          subjectType === 'foreigner' ? cleanEntryDate : null,
+          subjectType === 'foreigner' ? String(entry_port || '').trim() : '',
+          subjectType === 'foreigner' ? String(sponsor_name || '').trim() : '',
+          subjectType === 'foreigner' ? String(sponsor_phone || '').trim() : '',
+          subjectType === 'foreigner' ? declaration_status || 'Đã khai báo' : 'Đã khai báo',
+          subjectType === 'foreigner' ? String(job_position || '').trim() : '',
+          subjectType === 'foreigner' ? String(workplace || '').trim() : '',
+          subjectType === 'foreigner' ? String(workplace_address || '').trim() : '',
+          subjectType === 'foreigner' ? String(work_permit_status || '').trim() : '',
+          finalForeignerCategory,
+          req.user.id,
+          req.user.id,
+          now,
+          now,
+        ]
+      );
+
+      await execute(
+        `INSERT INTO residence_events (
+          resident_id, household_id, area_id, event_type, event_date, previous_expiry, new_expiry, description, performed_by, performed_by_name, created_at
+        ) VALUES (?, ?, ?, 'Đăng ký mới', ?, NULL, ?, ?, ?, ?, ?)`,
+        [
+          result.lastInsertRowid,
+          finalHouseholdId,
+          areaObj.id,
+          cleanRegDate,
+          cleanExpiry,
+          subjectType === 'foreigner'
+            ? `Khai báo tạm trú người nước ngoài (${nationality}) tại ${String(address).trim()}`
+            : `Đăng ký ${finalResType} tại ${String(address).trim()}`,
+          req.user.id,
+          req.user.full_name,
+          now,
+        ]
+      );
+
+      return result.lastInsertRowid;
+    });
+
+    const created = await queryOne(
+      `SELECT r.*, h.name AS household_name, h.code AS household_code, a.name AS area_name
+       FROM residents r
+       LEFT JOIN households h ON r.household_id = h.id
+       LEFT JOIN areas a ON r.area_id = a.id
+       WHERE r.id = ?`,
+      [createdId]
+    );
+
+    await logAudit({
+      user: req.user,
+      action: 'CREATE',
+      entityType: 'resident',
+      entityId: createdId,
+      entityLabel: `${created.full_name} (${created.id_number})`,
+      areaName: created.area_name,
+      details:
+        subjectType === 'foreigner'
+          ? `Thêm mới Người nước ngoài (${created.nationality})`
+          : `Thêm mới Công dân Việt Nam (${created.residence_type})`,
+    });
+
+    res.status(201).json({ resident: enrichResident(created) });
+  })
+);
+
+router.put(
+  '/:id',
+  requirePermission('edit'),
+  asyncHandler(async (req, res) => {
+    const existing = await queryOne('SELECT * FROM residents WHERE id = ?', [req.params.id]);
+    if (!existing) {
+      return res.status(404).json({ message: 'Không tìm thấy hồ sơ nhân khẩu.' });
+    }
+    if (!canAccessArea(req.user, existing.area_id)) {
+      return res.status(403).json({ message: 'Bạn không có quyền sửa hồ sơ tại địa bàn này.' });
+    }
+
+    const body = req.body || {};
+    const subjectType = body.subject_type ?? existing.subject_type;
+    const nextAreaId = body.area_id ? Number(body.area_id) : existing.area_id;
+    const areaObj = await queryOne('SELECT id, name FROM areas WHERE id = ?', [nextAreaId]);
+    if (!areaObj) {
+      return res.status(400).json({ message: 'Khu vực địa bàn không tồn tại.' });
+    }
+    if (!canAccessArea(req.user, areaObj.id)) {
+      return res.status(403).json({ message: `Bạn không có quyền chuyển hồ sơ sang "${areaObj.name}".` });
+    }
+
+    const nextIdNumber = String(body.id_number ?? existing.id_number).trim().toUpperCase();
+    const dup = await queryOne('SELECT id FROM residents WHERE upper(id_number) = ? AND id != ?', [
+      nextIdNumber,
+      existing.id,
+    ]);
+    if (dup) {
+      return res.status(409).json({ message: `Số CCCD/Hộ chiếu "${nextIdNumber}" đã tồn tại.` });
+    }
+
+    const nextHouseholdId =
+      body.household_id === undefined
+        ? existing.household_id
+        : body.household_id
+        ? Number(body.household_id)
+        : null;
+
+    if (nextHouseholdId) {
+      const hh = await queryOne(
+        `SELECT h.id, h.area_id, a.name AS area_name FROM households h LEFT JOIN areas a ON h.area_id = a.id WHERE h.id = ?`,
+        [nextHouseholdId]
+      );
+      if (!hh) {
+        return res.status(400).json({ message: 'Hộ / Cơ sở lưu trú không tồn tại.' });
+      }
+      if (!canAccessArea(req.user, hh.area_id)) {
+        return res.status(403).json({ message: `Hộ thuộc "${hh.area_name}" nằm ngoài phạm vi phụ trách.` });
+      }
+    }
+
+    const nextDob = body.dob !== undefined ? normalizeDateToIso(body.dob) : existing.dob;
+    if (body.dob !== undefined && !nextDob) {
+      return res.status(400).json({
+        message: 'Ngày sinh không hợp lệ. Vui lòng nhập theo định dạng ngày/tháng/năm (dd/mm/yyyy).',
+      });
+    }
+    const nextRegDate =
+      body.registration_date !== undefined
+        ? normalizeDateToIso(body.registration_date) || existing.registration_date
+        : existing.registration_date;
+
+    const nextResidenceType = body.residence_type ?? existing.residence_type;
+    const nextExpiry =
+      body.expiry_date === undefined
+        ? existing.expiry_date
+        : body.expiry_date
+        ? normalizeDateToIso(body.expiry_date)
+        : null;
+    const nextPassportExp =
+      body.passport_expiry_date === undefined
+        ? existing.passport_expiry_date
+        : body.passport_expiry_date
+        ? normalizeDateToIso(body.passport_expiry_date)
+        : null;
+    const nextVisaExp =
+      body.visa_expiry_date === undefined
+        ? existing.visa_expiry_date
+        : body.visa_expiry_date
+        ? normalizeDateToIso(body.visa_expiry_date)
+        : null;
+    const nextEntryDate =
+      body.entry_date === undefined
+        ? existing.entry_date
+        : body.entry_date
+        ? normalizeDateToIso(body.entry_date)
+        : null;
+    const nextForeignerCategory =
+      subjectType === 'foreigner'
+        ? String(body.foreigner_category ?? existing.foreigner_category ?? '').trim() ||
+          inferForeignerCategory({
+            visa_type: body.visa_type ?? existing.visa_type,
+            residence_type: nextResidenceType,
+            sponsor_name: body.sponsor_name ?? existing.sponsor_name,
+            stay_reason: body.stay_reason ?? existing.stay_reason,
+            registration_date: nextRegDate,
+            expiry_date: nextExpiry,
+          })
+        : '';
+    const now = getNowTimestamp();
+
+    await runTransaction(async () => {
+      await execute(
+        `UPDATE residents SET
+          subject_type = ?, household_id = ?, full_name = ?, dob = ?, gender = ?, id_type = ?, id_number = ?,
+          phone = ?, area_id = ?, address = ?, residence_type = ?, residence_status = ?,
+          registration_date = ?, expiry_date = ?, notes = ?,
+          hometown = ?, permanent_address = ?, occupation = ?, relationship = ?, stay_reason = ?,
+          nationality = ?, passport_expiry_date = ?, visa_type = ?, visa_number = ?, visa_expiry_date = ?,
+          entry_date = ?, entry_port = ?, sponsor_name = ?, sponsor_phone = ?, declaration_status = ?,
+          job_position = ?, workplace = ?, workplace_address = ?, work_permit_status = ?, foreigner_category = ?,
+          updated_by = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          subjectType,
+          nextHouseholdId,
+          String(body.full_name ?? existing.full_name).trim(),
+          nextDob,
+          body.gender ?? existing.gender,
+          subjectType === 'foreigner' ? 'Hộ chiếu' : body.id_type ?? existing.id_type,
+          nextIdNumber,
+          String(body.phone ?? existing.phone).trim(),
+          areaObj.id,
+          String(body.address ?? existing.address).trim(),
+          nextResidenceType,
+          body.residence_status ?? existing.residence_status,
+          nextRegDate,
+          nextExpiry,
+          String(body.notes ?? existing.notes).trim(),
+          String(body.hometown ?? existing.hometown).trim(),
+          String(body.permanent_address ?? existing.permanent_address).trim(),
+          String(body.occupation ?? existing.occupation).trim(),
+          String(body.relationship ?? existing.relationship).trim(),
+          String(body.stay_reason ?? existing.stay_reason).trim(),
+          subjectType === 'foreigner'
+            ? String(body.nationality ?? existing.nationality).trim()
+            : 'Việt Nam',
+          nextPassportExp,
+          String(body.visa_type ?? existing.visa_type).trim(),
+          String(body.visa_number ?? existing.visa_number).trim().toUpperCase(),
+          nextVisaExp,
+          nextEntryDate,
+          String(body.entry_port ?? existing.entry_port).trim(),
+          String(body.sponsor_name ?? existing.sponsor_name).trim(),
+          String(body.sponsor_phone ?? existing.sponsor_phone).trim(),
+          body.declaration_status ?? existing.declaration_status,
+          subjectType === 'foreigner' ? String(body.job_position ?? existing.job_position ?? '').trim() : '',
+          subjectType === 'foreigner' ? String(body.workplace ?? existing.workplace ?? '').trim() : '',
+          subjectType === 'foreigner' ? String(body.workplace_address ?? existing.workplace_address ?? '').trim() : '',
+          subjectType === 'foreigner' ? String(body.work_permit_status ?? existing.work_permit_status ?? '').trim() : '',
+          nextForeignerCategory,
+          req.user.id,
+          now,
+          existing.id,
+        ]
+      );
+
+      await execute(
+        `INSERT INTO residence_events (
+          resident_id, household_id, area_id, event_type, event_date, previous_expiry, new_expiry, description, performed_by, performed_by_name, created_at
+        ) VALUES (?, ?, ?, 'Cập nhật thông tin', ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          existing.id,
+          nextHouseholdId,
+          areaObj.id,
+          getTodayIso(),
+          existing.expiry_date,
+          nextExpiry,
+          body.change_note || 'Cập nhật thông tin hồ sơ nhân khẩu',
+          req.user.id,
+          req.user.full_name,
+          now,
+        ]
+      );
+    });
+
+    const updated = await queryOne(
+      `SELECT r.*, h.name AS household_name, h.code AS household_code, a.name AS area_name
+       FROM residents r LEFT JOIN households h ON r.household_id = h.id LEFT JOIN areas a ON r.area_id = a.id WHERE r.id = ?`,
+      [existing.id]
+    );
+
+    await logAudit({
+      user: req.user,
+      action: 'UPDATE',
+      entityType: 'resident',
+      entityId: existing.id,
+      entityLabel: `${updated.full_name} (${updated.id_number})`,
+      areaName: updated.area_name,
+      details: 'Chỉnh sửa thông tin nhân khẩu',
+    });
+
+    res.json({ resident: enrichResident(updated) });
+  })
+);
+
+router.post(
+  '/:id/renew',
+  requirePermission('renew'),
+  asyncHandler(async (req, res) => {
+    const existing = await queryOne(
+      `SELECT r.*, a.name AS area_name FROM residents r LEFT JOIN areas a ON r.area_id = a.id WHERE r.id = ?`,
+      [req.params.id]
+    );
+    if (!existing) {
+      return res.status(404).json({ message: 'Không tìm thấy hồ sơ nhân khẩu.' });
+    }
+    if (!canAccessArea(req.user, existing.area_id)) {
+      return res.status(403).json({ message: `Bạn không có quyền gia hạn hồ sơ tại "${existing.area_name}".` });
+    }
+
+    const {
+      new_expiry_date,
+      new_visa_expiry_date,
+      new_passport_expiry_date,
+      event_date = getTodayIso(),
+      description = '',
+    } = req.body || {};
+
+    const cleanExp = new_expiry_date ? normalizeDateToIso(new_expiry_date) : null;
+    const cleanVisaExp = new_visa_expiry_date ? normalizeDateToIso(new_visa_expiry_date) : null;
+    const cleanPassExp = new_passport_expiry_date ? normalizeDateToIso(new_passport_expiry_date) : null;
+    const cleanEventDate = normalizeDateToIso(event_date) || getTodayIso();
+
+    if (!cleanExp && !cleanVisaExp && !cleanPassExp) {
+      return res.status(400).json({ message: 'Vui lòng chọn ít nhất một ngày hết hạn mới hợp lệ (dd/mm/yyyy).' });
+    }
+
+    const nextExpiry = cleanExp || existing.expiry_date;
+    const nextVisaExpiry =
+      existing.subject_type === 'foreigner'
+        ? cleanVisaExp || existing.visa_expiry_date
+        : existing.visa_expiry_date;
+    const nextPassportExpiry =
+      existing.subject_type === 'foreigner'
+        ? cleanPassExp || existing.passport_expiry_date
+        : existing.passport_expiry_date;
+
+    const now = getNowTimestamp();
+    const parts = [];
+    if (cleanExp) parts.push(`Hạn cư trú → ${formatDateVi(cleanExp)}`);
+    if (cleanVisaExp) parts.push(`Hạn Visa/TRC → ${formatDateVi(cleanVisaExp)}`);
+    if (cleanPassExp) parts.push(`Hạn Hộ chiếu → ${formatDateVi(cleanPassExp)}`);
+    const autoDesc = `Gia hạn ${parts.join(', ')}`;
+
+    await runTransaction(async () => {
+      await execute(
+        `UPDATE residents
+         SET expiry_date = ?, visa_expiry_date = ?, passport_expiry_date = ?,
+             residence_status = 'Đang cư trú', updated_by = ?, updated_at = ?
+         WHERE id = ?`,
+        [nextExpiry, nextVisaExpiry, nextPassportExpiry, req.user.id, now, existing.id]
+      );
+
+      await execute(
+        `INSERT INTO residence_events (
+          resident_id, household_id, area_id, event_type, event_date, previous_expiry, new_expiry, description, performed_by, performed_by_name, created_at
+        ) VALUES (?, ?, ?, 'Gia hạn', ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          existing.id,
+          existing.household_id,
+          existing.area_id,
+          cleanEventDate,
+          existing.expiry_date,
+          nextExpiry,
+          String(description || '').trim() || autoDesc,
+          req.user.id,
+          req.user.full_name,
+          now,
+        ]
+      );
+    });
+
+    const updated = await queryOne(
+      `SELECT r.*, h.name AS household_name, h.code AS household_code, a.name AS area_name
+       FROM residents r LEFT JOIN households h ON r.household_id = h.id LEFT JOIN areas a ON r.area_id = a.id WHERE r.id = ?`,
+      [existing.id]
+    );
+
+    await logAudit({
+      user: req.user,
+      action: 'RENEW',
+      entityType: 'resident',
+      entityId: existing.id,
+      entityLabel: `${updated.full_name} (${updated.id_number})`,
+      areaName: updated.area_name,
+      details: autoDesc,
+    });
+
+    res.json({ resident: enrichResident(updated) });
+  })
+);
+
+router.post(
+  '/:id/status',
+  requirePermission('renew'),
+  asyncHandler(async (req, res) => {
+    const existing = await queryOne(
+      `SELECT r.*, a.name AS area_name FROM residents r LEFT JOIN areas a ON r.area_id = a.id WHERE r.id = ?`,
+      [req.params.id]
+    );
+    if (!existing) {
+      return res.status(404).json({ message: 'Không tìm thấy hồ sơ nhân khẩu.' });
+    }
+    if (!canAccessArea(req.user, existing.area_id)) {
+      return res.status(403).json({ message: `Bạn không có quyền đổi trạng thái hồ sơ tại "${existing.area_name}".` });
+    }
+
+    const { residence_status, declaration_status, event_date = getTodayIso(), description = '' } = req.body || {};
+    const allowedStatuses = ['Đang cư trú', 'Tạm vắng', 'Đã chuyển đi'];
+    if (!allowedStatuses.includes(residence_status)) {
+      return res.status(400).json({ message: 'Trạng thái cư trú không hợp lệ.' });
+    }
+
+    const eventType =
+      residence_status === 'Tạm vắng'
+        ? 'Tạm vắng'
+        : residence_status === 'Đã chuyển đi'
+        ? 'Chuyển đi'
+        : 'Trở lại cư trú';
+
+    const nextDeclStatus =
+      declaration_status ||
+      (existing.subject_type === 'foreigner' && residence_status === 'Đã chuyển đi'
+        ? 'Đã trả phòng - Xuất cảnh'
+        : existing.declaration_status);
+
+    const now = getNowTimestamp();
+
+    await runTransaction(async () => {
+      await execute(
+        `UPDATE residents
+         SET residence_status = ?, declaration_status = ?, updated_by = ?, updated_at = ?
+         WHERE id = ?`,
+        [residence_status, nextDeclStatus, req.user.id, now, existing.id]
+      );
+
+      await execute(
+        `INSERT INTO residence_events (
+          resident_id, household_id, area_id, event_type, event_date, previous_expiry, new_expiry, description, performed_by, performed_by_name, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          existing.id,
+          existing.household_id,
+          existing.area_id,
+          eventType,
+          event_date,
+          existing.expiry_date,
+          existing.expiry_date,
+          String(description || '').trim() ||
+            `Chuyển trạng thái từ "${existing.residence_status}" sang "${residence_status}"`,
+          req.user.id,
+          req.user.full_name,
+          now,
+        ]
+      );
+    });
+
+    const updated = await queryOne(
+      `SELECT r.*, h.name AS household_name, h.code AS household_code, a.name AS area_name
+       FROM residents r LEFT JOIN households h ON r.household_id = h.id LEFT JOIN areas a ON r.area_id = a.id WHERE r.id = ?`,
+      [existing.id]
+    );
+
+    await logAudit({
+      user: req.user,
+      action: 'STATUS_CHANGE',
+      entityType: 'resident',
+      entityId: existing.id,
+      entityLabel: `${updated.full_name} (${updated.id_number})`,
+      areaName: updated.area_name,
+      details: `Đổi trạng thái: ${existing.residence_status} → ${residence_status}`,
+    });
+
+    res.json({ resident: enrichResident(updated) });
+  })
+);
+
+router.delete(
+  '/:id',
+  requirePermission('delete'),
+  asyncHandler(async (req, res) => {
+    const existing = await queryOne(
+      `SELECT r.*, a.name AS area_name FROM residents r LEFT JOIN areas a ON r.area_id = a.id WHERE r.id = ?`,
+      [req.params.id]
+    );
+    if (!existing) {
+      return res.status(404).json({ message: 'Không tìm thấy hồ sơ nhân khẩu.' });
+    }
+    if (!canAccessArea(req.user, existing.area_id)) {
+      return res.status(403).json({ message: `Bạn không có quyền xóa hồ sơ tại "${existing.area_name}".` });
+    }
+
+    await execute('DELETE FROM residents WHERE id = ?', [existing.id]);
+
+    await logAudit({
+      user: req.user,
+      action: 'DELETE',
+      entityType: 'resident',
+      entityId: existing.id,
+      entityLabel: `${existing.full_name} (${existing.id_number})`,
+      areaName: existing.area_name,
+      details: `Xóa hồ sơ nhân khẩu (${existing.subject_type === 'foreigner' ? 'Người nước ngoài' : 'Công dân VN'} - ${existing.residence_type})`,
+    });
+
+    res.json({ message: 'Đã xóa hồ sơ nhân khẩu.' });
+  })
+);
+
+export default router;

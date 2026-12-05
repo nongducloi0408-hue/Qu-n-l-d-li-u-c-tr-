@@ -1,0 +1,212 @@
+import { execScript, execute, isPostgres, queryAll } from './adapter.js';
+import { inferForeignerCategory } from '../utils/status.js';
+
+async function ensureColumns() {
+  const pg = isPostgres();
+  const extraCols = [
+    { name: 'job_position', def: "TEXT DEFAULT ''" },
+    { name: 'workplace', def: "TEXT DEFAULT ''" },
+    { name: 'workplace_address', def: "TEXT DEFAULT ''" },
+    { name: 'work_permit_status', def: "TEXT DEFAULT ''" },
+    { name: 'foreigner_category', def: "TEXT DEFAULT ''" },
+  ];
+
+  if (pg) {
+    for (const col of extraCols) {
+      await execScript(`ALTER TABLE residents ADD COLUMN IF NOT EXISTS ${col.name} ${col.def};`);
+    }
+  } else {
+    const existing = await queryAll('PRAGMA table_info(residents)');
+    const colNames = new Set(existing.map((c) => c.name));
+    for (const col of extraCols) {
+      if (!colNames.has(col.name)) {
+        await execScript(`ALTER TABLE residents ADD COLUMN ${col.name} ${col.def};`);
+      }
+    }
+  }
+
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_foreigner_cat ON residents(foreigner_category);');
+
+  // Tự động phân loại Diện 1..4 cho các hồ sơ người nước ngoài cũ chưa có foreigner_category
+  const missingCatRows = await queryAll(
+    `SELECT id, visa_type, residence_type, sponsor_name, stay_reason, registration_date, expiry_date
+     FROM residents
+     WHERE subject_type = 'foreigner' AND (foreigner_category IS NULL OR foreigner_category = '')`
+  );
+  for (const r of missingCatRows) {
+    const inferred = inferForeignerCategory(r);
+    await execute('UPDATE residents SET foreigner_category = ? WHERE id = ?', [inferred, r.id]);
+  }
+}
+
+/**
+ * Khởi tạo toàn bộ lược đồ bảng cho Hệ thống Quản lý Cư trú (tương thích cả SQLite & PostgreSQL).
+ */
+export async function createSchema() {
+  const pg = isPostgres();
+  const idCol = pg ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT';
+  const tsDefault = pg ? 'CURRENT_TIMESTAMP' : "(datetime('now', 'localtime'))";
+  const tsType = pg ? 'TIMESTAMP' : 'TEXT';
+
+  await execScript(`
+    CREATE TABLE IF NOT EXISTS areas (
+      id ${idCol},
+      name TEXT NOT NULL UNIQUE,
+      code TEXT DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      description TEXT DEFAULT '',
+      created_at ${tsType} NOT NULL DEFAULT ${tsDefault},
+      updated_at ${tsType} NOT NULL DEFAULT ${tsDefault}
+    );
+
+    CREATE TABLE IF NOT EXISTS roles (
+      id ${idCol},
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      is_admin INTEGER NOT NULL DEFAULT 0,
+      permissions_json TEXT NOT NULL DEFAULT '["view"]',
+      default_areas_json TEXT NOT NULL DEFAULT '["ALL"]',
+      created_at ${tsType} NOT NULL DEFAULT ${tsDefault},
+      updated_at ${tsType} NOT NULL DEFAULT ${tsDefault}
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id ${idCol},
+      username TEXT NOT NULL UNIQUE,
+      email TEXT NOT NULL UNIQUE,
+      full_name TEXT NOT NULL,
+      phone TEXT DEFAULT '',
+      password_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      role_id INTEGER REFERENCES roles(id) ON DELETE SET NULL,
+      allowed_permissions_json TEXT DEFAULT NULL,
+      allowed_areas_json TEXT DEFAULT NULL,
+      note TEXT DEFAULT '',
+      last_login_at ${tsType} DEFAULT NULL,
+      created_at ${tsType} NOT NULL DEFAULT ${tsDefault},
+      updated_at ${tsType} NOT NULL DEFAULT ${tsDefault}
+    );
+
+    CREATE TABLE IF NOT EXISTS households (
+      id ${idCol},
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL,
+      head_name TEXT NOT NULL,
+      head_phone TEXT DEFAULT '',
+      area_id INTEGER REFERENCES areas(id) ON DELETE RESTRICT,
+      address TEXT NOT NULL,
+      capacity INTEGER DEFAULT NULL,
+      notes TEXT DEFAULT '',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at ${tsType} NOT NULL DEFAULT ${tsDefault},
+      updated_at ${tsType} NOT NULL DEFAULT ${tsDefault}
+    );
+
+    CREATE TABLE IF NOT EXISTS residents (
+      id ${idCol},
+      subject_type TEXT NOT NULL DEFAULT 'vietnamese',
+      household_id INTEGER REFERENCES households(id) ON DELETE SET NULL,
+      full_name TEXT NOT NULL,
+      dob TEXT NOT NULL,
+      gender TEXT NOT NULL DEFAULT 'Nam',
+      id_type TEXT NOT NULL DEFAULT 'CCCD',
+      id_number TEXT NOT NULL UNIQUE,
+      phone TEXT DEFAULT '',
+      area_id INTEGER REFERENCES areas(id) ON DELETE RESTRICT,
+      address TEXT NOT NULL,
+      residence_type TEXT NOT NULL,
+      residence_status TEXT NOT NULL DEFAULT 'Đang cư trú',
+      registration_date TEXT NOT NULL,
+      expiry_date TEXT DEFAULT NULL,
+      notes TEXT DEFAULT '',
+
+      -- Trường chuyên biệt Công dân Việt Nam
+      hometown TEXT DEFAULT '',
+      permanent_address TEXT DEFAULT '',
+      occupation TEXT DEFAULT '',
+      relationship TEXT DEFAULT 'Thành viên',
+      stay_reason TEXT DEFAULT '',
+
+      -- Trường chuyên biệt Người nước ngoài
+      nationality TEXT DEFAULT '',
+      passport_expiry_date TEXT DEFAULT NULL,
+      visa_type TEXT DEFAULT '',
+      visa_number TEXT DEFAULT '',
+      visa_expiry_date TEXT DEFAULT NULL,
+      entry_date TEXT DEFAULT NULL,
+      entry_port TEXT DEFAULT '',
+      sponsor_name TEXT DEFAULT '',
+      sponsor_phone TEXT DEFAULT '',
+      declaration_status TEXT DEFAULT 'Đã khai báo',
+      job_position TEXT DEFAULT '',
+      workplace TEXT DEFAULT '',
+      workplace_address TEXT DEFAULT '',
+      work_permit_status TEXT DEFAULT '',
+      foreigner_category TEXT DEFAULT '',
+
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at ${tsType} NOT NULL DEFAULT ${tsDefault},
+      updated_at ${tsType} NOT NULL DEFAULT ${tsDefault}
+    );
+
+    CREATE TABLE IF NOT EXISTS residence_events (
+      id ${idCol},
+      resident_id INTEGER NOT NULL REFERENCES residents(id) ON DELETE CASCADE,
+      household_id INTEGER REFERENCES households(id) ON DELETE SET NULL,
+      area_id INTEGER REFERENCES areas(id) ON DELETE SET NULL,
+      event_type TEXT NOT NULL,
+      event_date TEXT NOT NULL,
+      previous_expiry TEXT DEFAULT NULL,
+      new_expiry TEXT DEFAULT NULL,
+      description TEXT DEFAULT '',
+      performed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      performed_by_name TEXT DEFAULT '',
+      created_at ${tsType} NOT NULL DEFAULT ${tsDefault}
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id ${idCol},
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      username TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id INTEGER DEFAULT NULL,
+      entity_label TEXT DEFAULT '',
+      area_name TEXT DEFAULT '',
+      details TEXT DEFAULT '',
+      created_at ${tsType} NOT NULL DEFAULT ${tsDefault}
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_areas_sort ON areas(sort_order, id);
+    CREATE INDEX IF NOT EXISTS idx_residents_subject ON residents(subject_type);
+    CREATE INDEX IF NOT EXISTS idx_residents_area ON residents(area_id);
+    CREATE INDEX IF NOT EXISTS idx_residents_type ON residents(residence_type);
+    CREATE INDEX IF NOT EXISTS idx_residents_expiry ON residents(expiry_date);
+    CREATE INDEX IF NOT EXISTS idx_residents_visa_expiry ON residents(visa_expiry_date);
+    CREATE INDEX IF NOT EXISTS idx_residents_household ON residents(household_id);
+    CREATE INDEX IF NOT EXISTS idx_households_area ON households(area_id);
+    CREATE INDEX IF NOT EXISTS idx_events_resident ON residence_events(resident_id);
+    CREATE INDEX IF NOT EXISTS idx_events_date ON residence_events(event_date);
+    CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at);
+  `);
+
+  await ensureColumns();
+}
+
+export async function dropAllTables() {
+  await execScript(`
+    DROP TABLE IF EXISTS audit_logs;
+    DROP TABLE IF EXISTS residence_events;
+    DROP TABLE IF EXISTS residents;
+    DROP TABLE IF EXISTS households;
+    DROP TABLE IF EXISTS users;
+    DROP TABLE IF EXISTS roles;
+    DROP TABLE IF EXISTS areas;
+  `);
+}

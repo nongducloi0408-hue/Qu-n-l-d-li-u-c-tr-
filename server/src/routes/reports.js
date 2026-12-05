@@ -1,0 +1,235 @@
+import express from 'express';
+import { queryAll } from '../db/adapter.js';
+import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
+import { buildAreaFilter, requirePermission } from '../middleware/rbac.js';
+import { logAudit } from '../utils/audit.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { buildCsv, enrichResident, FOREIGNER_CATEGORIES } from '../utils/status.js';
+
+const router = express.Router();
+
+router.use(authenticateToken, requireActiveUser);
+
+async function buildReportData(user, query) {
+  const { area_id = 'ALL', subject_type = 'ALL' } = query;
+  const areaFilter = buildAreaFilter(user, 'area_id');
+  const residentsRaw = await queryAll(
+    `SELECT r.*, a.name AS area_name
+     FROM residents r
+     LEFT JOIN areas a ON r.area_id = a.id
+     WHERE ${areaFilter.clause.replace(/\barea_id\b/g, 'r.area_id')}`,
+    areaFilter.params
+  );
+  const householdsRaw = await queryAll(
+    `SELECT h.*, a.name AS area_name
+     FROM households h
+     LEFT JOIN areas a ON h.area_id = a.id
+     WHERE ${areaFilter.clause.replace(/\barea_id\b/g, 'h.area_id')}`,
+    areaFilter.params
+  );
+  const eventsRaw = await queryAll(
+    `SELECT e.*, r.subject_type
+     FROM residence_events e
+     INNER JOIN residents r ON e.resident_id = r.id
+     WHERE ${areaFilter.clause.replace(/\barea_id\b/g, 'e.area_id')}`,
+    areaFilter.params
+  );
+
+  let residents = residentsRaw.map(enrichResident);
+  let households = householdsRaw;
+  let events = eventsRaw;
+
+  const filterAreaId = area_id && area_id !== 'ALL' ? Number(area_id) : null;
+  if (filterAreaId) {
+    residents = residents.filter((r) => Number(r.area_id) === filterAreaId);
+    households = households.filter((h) => Number(h.area_id) === filterAreaId);
+    events = events.filter((e) => Number(e.area_id) === filterAreaId);
+  }
+  if (subject_type && subject_type !== 'ALL') {
+    residents = residents.filter((r) => r.subject_type === subject_type);
+    events = events.filter((e) => e.subject_type === subject_type);
+  }
+
+  const activeResidents = residents.filter((r) => r.residence_status !== 'Đã chuyển đi');
+  const dbAreas = await queryAll(
+    'SELECT id, name, code, sort_order FROM areas WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'
+  );
+  const visibleAreas = dbAreas.filter((a) => {
+    if (filterAreaId && Number(a.id) !== filterAreaId) return false;
+    if (user.isAdmin || user.allowedAreas.includes('ALL')) return true;
+    return user.allowedAreas.some((id) => Number(id) === Number(a.id));
+  });
+
+  // 1. Theo khu vực địa bàn động
+  const byArea = visibleAreas.map((areaObj) => {
+    const rArea = activeResidents.filter((r) => Number(r.area_id) === Number(areaObj.id));
+    const hArea = households.filter((h) => Number(h.area_id) === Number(areaObj.id));
+    return {
+      area_id: areaObj.id,
+      area: areaObj.name,
+      households: hArea.length,
+      total: rArea.length,
+      vietnamese: rArea.filter((r) => r.subject_type === 'vietnamese').length,
+      foreigner: rArea.filter((r) => r.subject_type === 'foreigner').length,
+      permanent: rArea.filter((r) => r.residence_type === 'Thường trú').length,
+      temporary: rArea.filter((r) => r.residence_type === 'Tạm trú').length,
+      stay: rArea.filter((r) => r.residence_type === 'Lưu trú').length,
+      valid: rArea.filter((r) => r.validity_status === 'valid' || r.validity_status === 'no_expiry').length,
+      expiring: rArea.filter((r) => r.validity_status === 'expiring').length,
+      expired: rArea.filter((r) => r.validity_status === 'expired').length,
+    };
+  });
+
+  // 2. Theo đối tượng Việt Nam / Người nước ngoài
+  const bySubjectType = [
+    { key: 'vietnamese', label: 'Công dân Việt Nam' },
+    { key: 'foreigner', label: 'Người nước ngoài' },
+  ].map((s) => {
+    const list = activeResidents.filter((r) => r.subject_type === s.key);
+    return {
+      subject_type: s.label,
+      total: list.length,
+      permanent: list.filter((r) => r.residence_type === 'Thường trú').length,
+      temporary: list.filter((r) => r.residence_type === 'Tạm trú').length,
+      stay: list.filter((r) => r.residence_type === 'Lưu trú').length,
+      valid: list.filter((r) => r.validity_status === 'valid' || r.validity_status === 'no_expiry').length,
+      expiring: list.filter((r) => r.validity_status === 'expiring').length,
+      expired: list.filter((r) => r.validity_status === 'expired').length,
+    };
+  });
+
+  // 3. Theo loại hình cư trú & tình trạng hạn
+  const byTypeAndValidity = ['Thường trú', 'Tạm trú', 'Lưu trú'].map((type) => {
+    const list = activeResidents.filter((r) => r.residence_type === type);
+    return {
+      residence_type: type,
+      total: list.length,
+      no_expiry: list.filter((r) => r.validity_status === 'no_expiry').length,
+      valid: list.filter((r) => r.validity_status === 'valid').length,
+      expiring: list.filter((r) => r.validity_status === 'expiring').length,
+      expired: list.filter((r) => r.validity_status === 'expired').length,
+      absent: list.filter((r) => r.residence_status === 'Tạm vắng').length,
+    };
+  });
+
+  // 4. Thống kê Người nước ngoài theo 04 Diện & GPLĐ
+  const byForeignerCategory = FOREIGNER_CATEGORIES.map((cat) => {
+    const list = activeResidents.filter((x) => x.subject_type === 'foreigner' && x.foreigner_category === cat.code);
+    return {
+      code: cat.code,
+      title: cat.title,
+      total: list.length,
+      has_wp: list.filter((x) => x.work_permit_status === 'Có giấy phép lao động').length,
+      no_wp: list.filter((x) => x.work_permit_status === 'Không có giấy phép lao động').length,
+      exempt_wp: list.filter((x) => x.work_permit_status === 'Miễn giấy phép lao động').length,
+      expiring: list.filter((x) => x.validity_status === 'expiring').length,
+      expired: list.filter((x) => x.validity_status === 'expired').length,
+    };
+  });
+
+  // 5. Thống kê Người nước ngoài theo Quốc tịch
+  const nationalityMap = new Map();
+  for (const r of activeResidents.filter((x) => x.subject_type === 'foreigner')) {
+    const nat = r.nationality || 'Chưa rõ';
+    const cur = nationalityMap.get(nat) || { nationality: nat, total: 0, valid: 0, expiring: 0, expired: 0 };
+    cur.total++;
+    if (r.validity_status === 'expiring') cur.expiring++;
+    else if (r.validity_status === 'expired') cur.expired++;
+    else cur.valid++;
+    nationalityMap.set(nat, cur);
+  }
+  const byNationality = Array.from(nationalityMap.values()).sort((a, b) => b.total - a.total);
+
+  // 5. Cơ cấu độ tuổi & giới tính
+  const ageGroups = [
+    { key: '0-14', label: 'Trẻ em (0 - 14 tuổi)', min: 0, max: 14 },
+    { key: '15-24', label: 'Thanh niên (15 - 24 tuổi)', min: 15, max: 24 },
+    { key: '25-59', label: 'Lao động chính (25 - 59 tuổi)', min: 25, max: 59 },
+    { key: '60+', label: 'Cao tuổi (từ 60 tuổi)', min: 60, max: 200 },
+  ];
+
+  const byAgeAndGender = ageGroups.map((grp) => {
+    const inGrp = activeResidents.filter((r) => r.age !== null && r.age >= grp.min && r.age <= grp.max);
+    return {
+      label: grp.label,
+      total: inGrp.length,
+      male: inGrp.filter((r) => r.gender === 'Nam').length,
+      female: inGrp.filter((r) => r.gender === 'Nữ').length,
+      other: inGrp.filter((r) => r.gender !== 'Nam' && r.gender !== 'Nữ').length,
+      percentage: activeResidents.length ? Math.round((inGrp.length / activeResidents.length) * 1000) / 10 : 0,
+    };
+  });
+
+  // 6. Tổng hợp biến động
+  const eventTypes = ['Đăng ký mới', 'Gia hạn', 'Tạm vắng', 'Chuyển đi', 'Trở lại cư trú', 'Cập nhật thông tin'];
+  const byEventType = eventTypes.map((et) => ({
+    event_type: et,
+    count: events.filter((e) => e.event_type === et).length,
+  }));
+
+  return {
+    summary: {
+      totalHouseholds: households.length,
+      totalActiveResidents: activeResidents.length,
+      totalVietnamese: activeResidents.filter((r) => r.subject_type === 'vietnamese').length,
+      totalForeigners: activeResidents.filter((r) => r.subject_type === 'foreigner').length,
+      totalDeparted: residents.length - activeResidents.length,
+      totalAlerts: activeResidents.filter(
+        (r) => r.validity_status === 'expiring' || r.validity_status === 'expired'
+      ).length,
+    },
+    byArea,
+    bySubjectType,
+    byTypeAndValidity,
+    byForeignerCategory,
+    byNationality,
+    byAgeAndGender,
+    byEventType,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+router.get(
+  '/',
+  requirePermission('view'),
+  asyncHandler(async (req, res) => {
+    res.json(await buildReportData(req.user, req.query));
+  })
+);
+
+router.get(
+  '/export',
+  requirePermission('export'),
+  asyncHandler(async (req, res) => {
+    const data = await buildReportData(req.user, req.query);
+    const csv = buildCsv(
+      [
+        { key: 'area', label: 'Khu vực địa bàn' },
+        { key: 'households', label: 'Tổng hộ / cơ sở' },
+        { key: 'total', label: 'Tổng nhân khẩu đang quản lý' },
+        { key: 'vietnamese', label: 'Công dân Việt Nam' },
+        { key: 'foreigner', label: 'Người nước ngoài' },
+        { key: 'permanent', label: 'Thường trú' },
+        { key: 'temporary', label: 'Tạm trú' },
+        { key: 'stay', label: 'Lưu trú' },
+        { key: 'valid', label: 'Còn hạn / Không thời hạn' },
+        { key: 'expiring', label: 'Sắp hết hạn (30 ngày)' },
+        { key: 'expired', label: 'Đã quá hạn' },
+      ],
+      data.byArea
+    );
+
+    await logAudit({
+      user: req.user,
+      action: 'EXPORT',
+      entityType: 'report',
+      entityLabel: 'Xuất CSV Báo cáo tổng hợp theo địa bàn',
+    });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="bao-cao-tong-hop-cu-tru.csv"');
+    res.send(csv);
+  })
+);
+
+export default router;

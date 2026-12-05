@@ -1,0 +1,201 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Area {
+  id          Int              @id @default(autoincrement())
+  name        String           @unique
+  code        String           @default("")
+  sortOrder   Int              @default(0) @map("sort_order")
+  isActive    Int              @default(1) @map("is_active")
+  description String           @default("")
+  createdAt   DateTime         @default(now()) @map("created_at")
+  updatedAt   DateTime         @default(now()) @updatedAt @map("updated_at")
+
+  households  Household[]
+  residents   Resident[]
+  events      ResidenceEvent[]
+
+  @@index([sortOrder, id], map: "idx_areas_sort")
+  @@map("areas")
+}
+
+model Role {
+  id               Int      @id @default(autoincrement())
+  code             String   @unique
+  name             String
+  description      String   @default("")
+  isAdmin          Int      @default(0) @map("is_admin")
+  permissionsJson  String   @default("[\"view\"]") @map("permissions_json")
+  defaultAreasJson String   @default("[\"ALL\"]") @map("default_areas_json")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at")
+
+  users            User[]
+
+  @@map("roles")
+}
+
+model User {
+  id                     Int              @id @default(autoincrement())
+  username               String           @unique
+  email                  String           @unique
+  fullName               String           @map("full_name")
+  phone                  String           @default("")
+  passwordHash           String           @map("password_hash")
+  status                 String           @default("pending")
+  roleId                 Int?             @map("role_id")
+  allowedPermissionsJson String?          @map("allowed_permissions_json")
+  allowedAreasJson       String?          @map("allowed_areas_json")
+  note                   String           @default("")
+  lastLoginAt            DateTime?        @map("last_login_at")
+  createdAt              DateTime         @default(now()) @map("created_at")
+  updatedAt              DateTime         @default(now()) @updatedAt @map("updated_at")
+
+  role                   Role?            @relation(fields: [roleId], references: [id], onDelete: SetNull)
+  createdHouseholds      Household[]      @relation("HouseholdCreatedBy")
+  updatedHouseholds      Household[]      @relation("HouseholdUpdatedBy")
+  createdResidents       Resident[]       @relation("ResidentCreatedBy")
+  updatedResidents       Resident[]       @relation("ResidentUpdatedBy")
+  performedEvents        ResidenceEvent[]
+  auditLogs              AuditLog[]
+
+  @@map("users")
+}
+
+model Household {
+  id        Int              @id @default(autoincrement())
+  code      String           @unique
+  name      String
+  type      String
+  headName  String           @map("head_name")
+  headPhone String           @default("") @map("head_phone")
+  areaId    Int?             @map("area_id")
+  address   String
+  capacity  Int?
+  notes     String           @default("")
+  createdBy Int?             @map("created_by")
+  updatedBy Int?             @map("updated_by")
+  createdAt DateTime         @default(now()) @map("created_at")
+  updatedAt DateTime         @default(now()) @updatedAt @map("updated_at")
+
+  area      Area?            @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  creator   User?            @relation("HouseholdCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  updater   User?            @relation("HouseholdUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull)
+  residents Resident[]
+  events    ResidenceEvent[]
+
+  @@index([areaId], map: "idx_households_area")
+  @@map("households")
+}
+
+model Resident {
+  id                 Int              @id @default(autoincrement())
+  subjectType        String           @default("vietnamese") @map("subject_type")
+  householdId        Int?             @map("household_id")
+  fullName           String           @map("full_name")
+  dob                String
+  gender             String           @default("Nam")
+  idType             String           @default("CCCD") @map("id_type")
+  idNumber           String           @unique @map("id_number")
+  phone              String           @default("")
+  areaId             Int?             @map("area_id")
+  address            String
+  residenceType      String           @map("residence_type")
+  residenceStatus    String           @default("Đang cư trú") @map("residence_status")
+  registrationDate   String           @map("registration_date")
+  expiryDate         String?          @map("expiry_date")
+  notes              String           @default("")
+
+  // Trường chuyên biệt Công dân Việt Nam
+  hometown           String           @default("")
+  permanentAddress   String           @default("") @map("permanent_address")
+  occupation         String           @default("")
+  relationship       String           @default("Thành viên")
+  stayReason         String           @default("") @map("stay_reason")
+
+  // Trường chuyên biệt Người nước ngoài
+  nationality        String           @default("")
+  passportExpiryDate String?          @map("passport_expiry_date")
+  visaType           String           @default("") @map("visa_type")
+  visaNumber         String           @default("") @map("visa_number")
+  visaExpiryDate     String?          @map("visa_expiry_date")
+  entryDate          String?          @map("entry_date")
+  entryPort          String           @default("") @map("entry_port")
+  sponsorName        String           @default("") @map("sponsor_name")
+  sponsorPhone       String           @default("") @map("sponsor_phone")
+  declarationStatus  String           @default("Đã khai báo") @map("declaration_status")
+  jobPosition        String           @default("") @map("job_position")
+  workplace          String           @default("")
+  workplaceAddress   String           @default("") @map("workplace_address")
+  workPermitStatus   String           @default("") @map("work_permit_status")
+  foreignerCategory  String           @default("") @map("foreigner_category")
+
+  createdBy          Int?             @map("created_by")
+  updatedBy          Int?             @map("updated_by")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @default(now()) @updatedAt @map("updated_at")
+
+  household          Household?       @relation(fields: [householdId], references: [id], onDelete: SetNull)
+  area               Area?            @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  creator            User?            @relation("ResidentCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  updater            User?            @relation("ResidentUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull)
+  events             ResidenceEvent[]
+
+  @@index([subjectType], map: "idx_residents_subject")
+  @@index([areaId], map: "idx_residents_area")
+  @@index([residenceType], map: "idx_residents_type")
+  @@index([expiryDate], map: "idx_residents_expiry")
+  @@index([visaExpiryDate], map: "idx_residents_visa_expiry")
+  @@index([householdId], map: "idx_residents_household")
+  @@index([foreignerCategory], map: "idx_residents_foreigner_cat")
+  @@map("residents")
+}
+
+model ResidenceEvent {
+  id              Int        @id @default(autoincrement())
+  residentId      Int        @map("resident_id")
+  householdId     Int?       @map("household_id")
+  areaId          Int?       @map("area_id")
+  eventType       String     @map("event_type")
+  eventDate       String     @map("event_date")
+  previousExpiry  String?    @map("previous_expiry")
+  newExpiry       String?    @map("new_expiry")
+  description     String     @default("")
+  performedBy     Int?       @map("performed_by")
+  performedByName String     @default("") @map("performed_by_name")
+  createdAt       DateTime   @default(now()) @map("created_at")
+
+  resident        Resident   @relation(fields: [residentId], references: [id], onDelete: Cascade)
+  household       Household? @relation(fields: [householdId], references: [id], onDelete: SetNull)
+  area            Area?      @relation(fields: [areaId], references: [id], onDelete: SetNull)
+  performer       User?      @relation(fields: [performedBy], references: [id], onDelete: SetNull)
+
+  @@index([residentId], map: "idx_events_resident")
+  @@index([eventDate], map: "idx_events_date")
+  @@map("residence_events")
+}
+
+model AuditLog {
+  id          Int      @id @default(autoincrement())
+  userId      Int?     @map("user_id")
+  username    String
+  fullName    String   @map("full_name")
+  action      String
+  entityType  String   @map("entity_type")
+  entityId    Int?     @map("entity_id")
+  entityLabel String   @default("") @map("entity_label")
+  areaName    String   @default("") @map("area_name")
+  details     String   @default("")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt], map: "idx_audit_created")
+  @@map("audit_logs")
+}

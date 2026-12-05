@@ -1,0 +1,18 @@
+{
+  "name": "quan-ly-cu-tru",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hệ thống Quản lý Cư trú đa người dùng (React + Vite + Express + SQLite)",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "db:init": "npm --prefix server run db:init",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "dev": "concurrently -n API,WEB -c green,yellow \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix client run build",
+    "start": "npm --prefix server start"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.1"
+  }
+}
