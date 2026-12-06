@@ -49,6 +49,7 @@ export default function DateInput({
   required = false,
   disabled = false,
   placeholder = 'dd/mm/yyyy',
+  className = '',
   id,
   name,
 }) {
@@ -150,7 +151,7 @@ export default function DateInput({
         name={name}
         type="text"
         inputMode="numeric"
-        className="input date-input-text"
+        className={`input date-input-text ${className}`.trim()}
         value={display}
         onChange={handleTextChange}
         onBlur={handleBlur}

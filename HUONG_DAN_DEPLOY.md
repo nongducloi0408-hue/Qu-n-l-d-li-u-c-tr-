@@ -59,6 +59,7 @@ Hệ thống hỗ trợ nhiều cán bộ truy cập và nhập liệu đồng t
    - `JWT_SECRET` = *(tạo một chuỗi ký tự ngẫu nhiên dài ít nhất 32 ký tự)*
    - `JWT_EXPIRES_IN` = `12h`
    - `CLIENT_ORIGIN` = `https://ten-mien-frontend-cua-ban.vercel.app` *(sẽ cập nhật lại sau Bước 4)*
+   - `GEMINI_API_KEY` = *(tùy chọn — khóa API từ Google AI Studio để bật tính năng chụp/tải ảnh giấy tờ tự động điền thông tin Người nước ngoài bằng model `gemini-2.5-flash`)*
 4. Bấm **Create Web Service** và chờ Render build xong. Ghi lại URL Backend, ví dụ:
    `https://quan-ly-cu-tru-api.onrender.com`
 5. Kiểm tra nhanh bằng cách mở `https://quan-ly-cu-tru-api.onrender.com/api/health` trên Chrome, thấy `"status": "ok"` là thành công.
@@ -85,3 +86,6 @@ Hệ thống hỗ trợ nhiều cán bộ truy cập và nhập liệu đồng t
    - Cán bộ mới tự đăng ký luôn nằm ở trạng thái **Chờ Admin duyệt**, không thể đọc/ghi dữ liệu nếu chưa được Admin phê duyệt và cấp vai trò/địa bàn.
    - Mọi thao tác Thêm, Sửa, Gia hạn, Xóa, Xuất CSV đều được lưu vết chi tiết trong **Nhật ký thao tác (Audit Log)**.
 4. **Hỗ trợ đồng bộ đa người dùng:** Nhiều cán bộ có thể đăng nhập đồng thời trên Chrome từ máy tính hoặc điện thoại; mọi cập nhật được lưu trực tiếp vào PostgreSQL và tự động đồng bộ trên giao diện.
+5. **Cấu hình đọc ảnh giấy tờ tự động (Gemini Vision API):**
+   - Tạo khóa API tại [Google AI Studio](https://aistudio.google.com/apikey), sau đó điền vào biến môi trường `GEMINI_API_KEY` trên **Render** (mục *Environment Variables*) hoặc trong file `server/.env` khi chạy nội bộ.
+   - Nếu chưa cấu hình `GEMINI_API_KEY`, mọi chức năng nhập liệu và quản lý khác vẫn hoạt động bình thường (hệ thống sẽ thông báo rõ khi bấm quét ảnh để cán bộ nhập tay).

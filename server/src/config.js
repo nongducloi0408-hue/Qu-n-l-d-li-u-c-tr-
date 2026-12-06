@@ -57,4 +57,5 @@ export const config = {
     ? path.resolve(serverRoot, process.env.DB_PATH)
     : path.join(serverRoot, 'data', 'residence.db'),
   clientOrigins,
+  geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
 };

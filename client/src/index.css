@@ -1180,6 +1180,111 @@ textarea {
   color: rgba(255, 255, 255, 0.92);
 }
 
+/* OCR Document Scanner & Auto-fill highlights */
+.ocr-scan-card {
+  background: linear-gradient(180deg, #f5faf5 0%, #ffffff 100%);
+  border: 1.5px dashed #4caf50;
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 16px;
+}
+
+.ocr-split-layout {
+  display: grid;
+  grid-template-columns: 330px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.ocr-preview-pane {
+  position: sticky;
+  top: 0;
+  background: #f8fbf8;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.ocr-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ocr-preview-thumb {
+  position: relative;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #ffffff;
+  aspect-ratio: 4 / 3;
+  cursor: pointer;
+}
+
+.ocr-preview-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ocr-preview-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(198, 40, 40, 0.9);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ocr-autofilled {
+  background-color: #fffbeb !important;
+  border-color: #f59e0b !important;
+  box-shadow: 0 0 0 2px rgba(251, 192, 45, 0.18);
+}
+
+.ocr-uncertain {
+  background-color: #fef3c7 !important;
+  border-color: #d97706 !important;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.24);
+}
+
+.ocr-field-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  vertical-align: middle;
+}
+
+.ocr-field-tag.uncertain {
+  background: #ffedd5;
+  color: #9a3412;
+  border-color: #fdba74;
+}
+
+@media (max-width: 900px) {
+  .ocr-split-layout {
+    grid-template-columns: 1fr;
+  }
+  .ocr-preview-pane {
+    position: static;
+  }
+}
+
 .mobile-backdrop {
   display: none;
 }

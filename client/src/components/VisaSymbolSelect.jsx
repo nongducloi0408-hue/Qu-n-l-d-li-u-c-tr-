@@ -11,7 +11,12 @@ function stripDiacritics(str) {
     .toLowerCase();
 }
 
-export default function VisaSymbolSelect({ value = '', onChange, placeholder = 'Chọn ký hiệu thị thực...' }) {
+export default function VisaSymbolSelect({
+  value = '',
+  onChange,
+  placeholder = 'Chọn ký hiệu thị thực...',
+  className = '',
+}) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const wrapRef = useRef(null);
@@ -59,7 +64,7 @@ export default function VisaSymbolSelect({ value = '', onChange, placeholder = '
             setOpen((prev) => !prev);
           }
         }}
-        className="input"
+        className={`input ${className}`.trim()}
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -141,7 +146,7 @@ export default function VisaSymbolSelect({ value = '', onChange, placeholder = '
               <input
                 ref={searchRef}
                 type="text"
-                className="input"
+                className={`input ${className}`.trim()}
                 style={{ paddingLeft: 30, fontSize: 13 }}
                 placeholder="Tìm nhanh theo mã (LĐ2, ĐT1, TT...) hoặc nội dung..."
                 value={query}

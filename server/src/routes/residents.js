@@ -1,9 +1,12 @@
 import express from 'express';
+import multer from 'multer';
+import rateLimit from 'express-rate-limit';
 import { execute, queryAll, queryOne, runTransaction } from '../db/adapter.js';
 import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
 import { buildAreaFilter, canAccessArea, hasPermission, requireAnyPermission, requirePermission } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { extractForeignerDocsWithGemini } from '../utils/ocr.js';
 import {
   buildCsv,
   enrichResident,
@@ -20,6 +23,74 @@ import {
 const router = express.Router();
 
 router.use(authenticateToken, requireActiveUser);
+
+const ALLOWED_OCR_MIME = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const ocrUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 6 * 1024 * 1024,
+    files: 5,
+  },
+  fileFilter: (req, file, cb) => {
+    if (!ALLOWED_OCR_MIME.has(String(file.mimetype || '').toLowerCase())) {
+      const err = new Error('Chỉ hỗ trợ file ảnh định dạng JPG, PNG hoặc WEBP.');
+      err.statusCode = 400;
+      return cb(err);
+    }
+    return cb(null, true);
+  },
+});
+
+const ocrRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: 'Bạn đã quét ảnh quá nhiều lần liên tiếp. Vui lòng thử lại sau ít phút.',
+  },
+});
+
+router.post(
+  '/ocr-documents',
+  requireAnyPermission(['create', 'edit']),
+  ocrRateLimiter,
+  (req, res, next) => {
+    ocrUpload.array('images', 5)(req, res, (err) => {
+      if (!err) return next();
+      if (err instanceof multer.MulterError) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(400).json({ message: 'Mỗi ảnh tải lên không được vượt quá 6MB.' });
+        }
+        if (err.code === 'LIMIT_FILE_COUNT') {
+          return res.status(400).json({ message: 'Tối đa chỉ tải lên 5 ảnh mỗi lần quét.' });
+        }
+        return res.status(400).json({ message: 'File ảnh tải lên không hợp lệ.' });
+      }
+      return res.status(err.statusCode || 400).json({ message: err.message || 'File ảnh không hợp lệ.' });
+    });
+  },
+  asyncHandler(async (req, res) => {
+    try {
+      const extracted = await extractForeignerDocsWithGemini(req.files || []);
+      await logAudit({
+        user: req.user,
+        action: 'OCR_SCAN',
+        entityType: 'resident',
+        entityLabel: `Quét ${req.files?.length || 0} ảnh giấy tờ NNN`,
+        details: `Trích xuất: ${extracted.full_name || 'Chưa rõ tên'} (${extracted.passport_number || 'Chưa rõ HC'})`,
+      });
+      return res.json({ data: extracted });
+    } catch (err) {
+      const statusCode = err?.statusCode || 422;
+      return res.status(statusCode).json({
+        message:
+          err?.message ||
+          'Không thể đọc thông tin từ ảnh giấy tờ. Vui lòng chụp lại rõ nét hơn hoặc nhập thủ công.',
+      });
+    }
+  })
+);
 
 async function queryFilteredResidents(user, query) {
   const {

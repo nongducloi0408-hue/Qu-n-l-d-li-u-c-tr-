@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Camera, Loader2, Plus, ScanText, Sparkles, Trash2, Upload, X, ZoomIn } from 'lucide-react';
 import Modal from './Modal.jsx';
 import DateInput from './DateInput.jsx';
 import VisaSymbolSelect from './VisaSymbolSelect.jsx';
-import { apiRequest } from '../api/client.js';
+import { apiRequest, apiUpload } from '../api/client.js';
+import { captureVideoFrameAsFile, compressImageFile, isSupportedImageFile } from '../utils/image.js';
 import {
   DECLARATION_STATUSES,
   ENTRY_DOC_TYPES,
@@ -110,6 +111,267 @@ export default function ResidentFormModal({
   const [error, setError] = useState('');
   const initialSnapshotRef = useRef(JSON.stringify(form));
 
+  // State cho Quét tự động từ ảnh giấy tờ (NNN)
+  const [scanImages, setScanImages] = useState([]); // { id, file, previewUrl, name }
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState('');
+  const [scanSuccess, setScanSuccess] = useState('');
+  const [autoFilledFields, setAutoFilledFields] = useState(() => new Set());
+  const [uncertainFields, setUncertainFields] = useState(() => new Set());
+  const [zoomedUrl, setZoomedUrl] = useState('');
+  const [webcamOpen, setWebcamOpen] = useState(false);
+  const [webcamError, setWebcamError] = useState('');
+
+  const uploadInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const scanImagesRef = useRef([]);
+  scanImagesRef.current = scanImages;
+
+  const stopWebcam = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setWebcamOpen(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      scanImagesRef.current.forEach((img) => {
+        if (img.previewUrl) URL.revokeObjectURL(img.previewUrl);
+      });
+    };
+  }, []);
+
+  const addSelectedImageFiles = async (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
+
+    setScanError('');
+    setScanSuccess('');
+
+    const valid = incoming.filter(isSupportedImageFile);
+    if (valid.length === 0) {
+      setScanError('Chỉ hỗ trợ ảnh định dạng JPG, PNG hoặc WEBP.');
+      return;
+    }
+
+    const availableSlots = Math.max(0, 5 - scanImagesRef.current.length);
+    if (availableSlots === 0) {
+      setScanError('Tối đa 5 ảnh mỗi lần quét. Vui lòng xóa bớt ảnh cũ nếu cần thêm ảnh mới.');
+      return;
+    }
+
+    const chosen = valid.slice(0, availableSlots);
+    const compressedItems = await Promise.all(
+      chosen.map(async (rawFile, idx) => {
+        const file = await compressImageFile(rawFile);
+        return {
+          id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+          file,
+          previewUrl: URL.createObjectURL(file),
+          name: rawFile.name || `anh-giay-to-${idx + 1}.jpg`,
+        };
+      })
+    );
+
+    setScanImages((prev) => [...prev, ...compressedItems]);
+  };
+
+  const removeScanImage = (id) => {
+    setScanImages((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
+  const handleOpenCamera = async () => {
+    setScanError('');
+    setWebcamError('');
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+    if (isMobile || !navigator.mediaDevices?.getUserMedia) {
+      cameraInputRef.current?.click();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setWebcamOpen(true);
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
+        }
+      }, 40);
+    } catch {
+      // Nếu thiết bị không có webcam hoặc từ chối quyền, fallback sang input chụp/chọn ảnh
+      cameraInputRef.current?.click();
+    }
+  };
+
+  const handleCaptureFromWebcam = async () => {
+    if (!videoRef.current) return;
+    const file = await captureVideoFrameAsFile(videoRef.current);
+    stopWebcam();
+    if (file) {
+      await addSelectedImageFiles([file]);
+    }
+  };
+
+  const handleScanDocuments = async () => {
+    if (scanImages.length === 0) {
+      setScanError('Vui lòng chụp hoặc tải lên ít nhất 1 ảnh giấy tờ trước khi đọc tự động.');
+      return;
+    }
+
+    setScanning(true);
+    setScanError('');
+    setScanSuccess('');
+
+    try {
+      const fd = new FormData();
+      scanImages.forEach((img) => {
+        fd.append('images', img.file, img.name);
+      });
+
+      const res = await apiUpload('/residents/ocr-documents', fd);
+      const d = res?.data || {};
+
+      const filled = new Set();
+      const uncertain = new Set();
+
+      const mapUncertainKey = {
+        full_name: 'full_name',
+        date_of_birth: 'dob',
+        gender: 'gender',
+        nationality: 'nationality',
+        passport_number: 'id_number',
+        passport_expiry_date: 'passport_expiry_date',
+        document_type: 'entry_doc_type',
+        visa_symbol: 'visa_symbol',
+        visa_number: 'visa_number',
+        document_issue_date: 'visa_issue_date',
+        document_expiry_date: 'visa_expiry_date',
+        entry_date: 'entry_date',
+        entry_port: 'entry_port',
+      };
+
+      (d.uncertain_fields || []).forEach((k) => {
+        const mapped = mapUncertainKey[k] || k;
+        uncertain.add(mapped);
+      });
+
+      setForm((prev) => {
+        const next = { ...prev };
+        if (d.full_name) {
+          next.full_name = d.full_name;
+          filled.add('full_name');
+        }
+        if (d.date_of_birth) {
+          next.dob = d.date_of_birth;
+          filled.add('dob');
+        }
+        if (d.gender) {
+          next.gender = d.gender;
+          filled.add('gender');
+        }
+        if (d.nationality) {
+          next.nationality = d.nationality;
+          filled.add('nationality');
+        }
+        if (d.passport_number) {
+          next.id_number = d.passport_number;
+          filled.add('id_number');
+        }
+        if (d.passport_expiry_date) {
+          next.passport_expiry_date = d.passport_expiry_date;
+          filled.add('passport_expiry_date');
+        }
+        if (d.document_type) {
+          next.entry_doc_type = d.document_type;
+          filled.add('entry_doc_type');
+        }
+        if (d.visa_symbol) {
+          next.visa_symbol = d.visa_symbol;
+          filled.add('visa_symbol');
+        }
+        if (d.visa_number) {
+          next.visa_number = d.visa_number;
+          filled.add('visa_number');
+        }
+        if (d.document_issue_date) {
+          next.visa_issue_date = d.document_issue_date;
+          filled.add('visa_issue_date');
+        }
+        if (d.document_expiry_date) {
+          next.visa_expiry_date = d.document_expiry_date;
+          filled.add('visa_expiry_date');
+        }
+        if (d.entry_date) {
+          next.entry_date = d.entry_date;
+          filled.add('entry_date');
+        }
+        if (d.entry_port) {
+          next.entry_port = d.entry_port;
+          filled.add('entry_port');
+        }
+
+        if (!categoryTouched) {
+          next.foreigner_category = inferForeignerCategory({
+            entry_doc_type: next.entry_doc_type,
+            visa_symbol: next.visa_symbol,
+            visa_type: next.visa_type,
+            residence_type: next.residence_type,
+            sponsor_name: next.sponsor_name,
+            stay_reason: next.stay_reason,
+          });
+          filled.add('foreigner_category');
+        }
+
+        return next;
+      });
+
+      setAutoFilledFields(filled);
+      setUncertainFields(uncertain);
+      setScanSuccess(
+        `Đã tự động điền ${filled.size} trường thông tin từ ${scanImages.length} ảnh (ô màu vàng nhạt). Vui lòng đối chiếu lại với ảnh giấy tờ bên cạnh trước khi bấm Lưu.`
+      );
+    } catch (err) {
+      setScanError(
+        err?.message ||
+          'Không thể đọc thông tin từ ảnh. Bạn vẫn có thể tiếp tục nhập hoặc chỉnh sửa thủ công bên dưới.'
+      );
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const getOcrInputClass = (fieldKey) => {
+    if (uncertainFields.has(fieldKey)) return 'ocr-uncertain';
+    if (autoFilledFields.has(fieldKey)) return 'ocr-autofilled';
+    return '';
+  };
+
+  const renderOcrTag = (fieldKey) => {
+    if (uncertainFields.has(fieldKey)) {
+      return <span className="ocr-field-tag uncertain">Cần đối chiếu kỹ</span>;
+    }
+    if (autoFilledFields.has(fieldKey)) {
+      return <span className="ocr-field-tag">Tự động điền</span>;
+    }
+    return null;
+  };
+
   const handleRequestClose = () => {
     if (saving) return;
     if (JSON.stringify(form) !== initialSnapshotRef.current) {
@@ -117,6 +379,7 @@ export default function ResidentFormModal({
         return;
       }
     }
+    stopWebcam();
     onClose();
   };
 
@@ -284,7 +547,7 @@ export default function ResidentFormModal({
       onClose={handleRequestClose}
       closeOnBackdrop={false}
       closeOnEscape={false}
-      maxWidth={840}
+      maxWidth={isForeigner && (scanImages.length > 0 || webcamOpen) ? 1140 : 860}
       footer={
         <>
           <button type="button" className="btn btn-secondary" onClick={handleRequestClose}>
@@ -320,7 +583,206 @@ export default function ResidentFormModal({
         </div>
       </div>
 
-      <form id="resident-form" onSubmit={handleSubmit} className="form-grid">
+      {isForeigner ? (
+        <div className="ocr-scan-card">
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontWeight: 700,
+                  color: '#1B5E20',
+                  fontSize: 13.5,
+                }}
+              >
+                <ScanText size={16} /> Quét tự động từ ảnh giấy tờ (Hộ chiếu / Thị thực / Thẻ tạm trú / Dấu nhập cảnh)
+              </div>
+              <div style={{ fontSize: 12, color: '#546858', marginTop: 2 }}>
+                Hỗ trợ chọn hoặc chụp nhiều ảnh cùng lúc. Hệ thống chỉ điền vào ô nhập liệu để bạn kiểm tra lại trước khi Lưu.
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleOpenCamera}
+                disabled={scanning || scanImages.length >= 5}
+              >
+                <Camera size={14} /> Chụp ảnh trực tiếp
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => uploadInputRef.current?.click()}
+                disabled={scanning || scanImages.length >= 5}
+              >
+                <Upload size={14} /> Tải ảnh từ máy
+              </button>
+            </div>
+          </div>
+
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            capture="environment"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              addSelectedImageFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={uploadInputRef}
+            type="file"
+            multiple
+            accept="image/jpeg,image/png,image/webp"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              addSelectedImageFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+
+          {webcamOpen ? (
+            <div
+              style={{
+                marginTop: 12,
+                background: '#0f1c12',
+                borderRadius: 10,
+                padding: 10,
+                color: '#ffffff',
+              }}
+            >
+              {webcamError ? <div className="alert-box alert-error">{webcamError}</div> : null}
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                style={{ width: '100%', maxHeight: 320, borderRadius: 8, background: '#000', objectFit: 'contain' }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={stopWebcam}>
+                  Đóng camera
+                </button>
+                <button type="button" className="btn btn-accent btn-sm" onClick={handleCaptureFromWebcam}>
+                  <Camera size={14} /> Chụp ảnh này
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {scanError ? (
+            <div className="alert-box alert-error" style={{ marginTop: 10, marginBottom: 0 }}>
+              {scanError}
+            </div>
+          ) : null}
+          {scanSuccess ? (
+            <div className="alert-box alert-warning" style={{ marginTop: 10, marginBottom: 0 }}>
+              {scanSuccess}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className={isForeigner && scanImages.length > 0 ? 'ocr-split-layout' : ''}>
+        {isForeigner && scanImages.length > 0 ? (
+          <div className="ocr-preview-pane">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <strong style={{ fontSize: 13, color: '#1B5E20' }}>
+                Ảnh đối chiếu ({scanImages.length}/5)
+              </strong>
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary"
+                onClick={() => {
+                  scanImages.forEach((img) => img.previewUrl && URL.revokeObjectURL(img.previewUrl));
+                  setScanImages([]);
+                  setScanSuccess('');
+                  setScanError('');
+                }}
+              >
+                Xóa tất cả
+              </button>
+            </div>
+
+            <div className="ocr-preview-grid">
+              {scanImages.map((img) => (
+                <div
+                  key={img.id}
+                  className="ocr-preview-thumb"
+                  onClick={() => setZoomedUrl(img.previewUrl)}
+                  title="Bấm để phóng to ảnh đối chiếu"
+                >
+                  <img src={img.previewUrl} alt={img.name} />
+                  <button
+                    type="button"
+                    className="ocr-preview-remove"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeScanImage(img.id);
+                    }}
+                    title="Xóa ảnh này"
+                  >
+                    <X size={13} />
+                  </button>
+                  <span
+                    style={{
+                      position: 'absolute',
+                      bottom: 4,
+                      left: 4,
+                      background: 'rgba(0,0,0,0.6)',
+                      color: '#fff',
+                      borderRadius: 4,
+                      padding: '2px 5px',
+                      fontSize: 10,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 3,
+                    }}
+                  >
+                    <ZoomIn size={10} /> Phóng to
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-accent"
+              style={{ width: '100%', marginTop: 12 }}
+              onClick={handleScanDocuments}
+              disabled={scanning}
+            >
+              {scanning ? (
+                <>
+                  <Loader2 size={15} className="spin" /> Đang đọc ảnh giấy tờ...
+                </>
+              ) : (
+                <>
+                  <Sparkles size={15} /> Đọc &amp; Điền thông tin tự động
+                </>
+              )}
+            </button>
+            <div style={{ fontSize: 11, color: '#647868', marginTop: 6, lineHeight: 1.4 }}>
+              Mẹo: Chụp rõ 2 dòng mã MRZ ở đáy Hộ chiếu và mặt Thị thực / Thẻ tạm trú để đạt độ chính xác cao nhất.
+            </div>
+          </div>
+        ) : null}
+
+        <form id="resident-form" onSubmit={handleSubmit} className="form-grid">
         {!isForeigner ? (
           <>
             <div className="form-field">
@@ -527,9 +989,11 @@ export default function ResidentFormModal({
         ) : (
           <>
             <div className="form-field">
-              <label className="form-label">Họ và tên (theo hộ chiếu) *</label>
+              <label className="form-label">
+                Họ và tên (theo hộ chiếu) *{renderOcrTag('full_name')}
+              </label>
               <input
-                className="input"
+                className={`input ${getOcrInputClass('full_name')}`.trim()}
                 required
                 value={form.full_name}
                 onChange={(e) => setForm({ ...form, full_name: e.target.value })}
@@ -538,9 +1002,11 @@ export default function ResidentFormModal({
             </div>
 
             <div className="form-field">
-              <label className="form-label">Quốc tịch *</label>
+              <label className="form-label">
+                Quốc tịch *{renderOcrTag('nationality')}
+              </label>
               <input
-                className="input"
+                className={`input ${getOcrInputClass('nationality')}`.trim()}
                 required
                 value={form.nationality}
                 onChange={(e) => setForm({ ...form, nationality: e.target.value })}
@@ -549,18 +1015,23 @@ export default function ResidentFormModal({
             </div>
 
             <div className="form-field">
-              <label className="form-label">Ngày sinh (dd/mm/yyyy) *</label>
+              <label className="form-label">
+                Ngày sinh (dd/mm/yyyy) *{renderOcrTag('dob')}
+              </label>
               <DateInput
                 required
+                className={getOcrInputClass('dob')}
                 value={form.dob}
                 onChange={(iso) => setForm({ ...form, dob: iso })}
               />
             </div>
 
             <div className="form-field">
-              <label className="form-label">Giới tính</label>
+              <label className="form-label">
+                Giới tính{renderOcrTag('gender')}
+              </label>
               <select
-                className="select"
+                className={`select ${getOcrInputClass('gender')}`.trim()}
                 value={form.gender}
                 onChange={(e) => setForm({ ...form, gender: e.target.value })}
               >
@@ -571,9 +1042,11 @@ export default function ResidentFormModal({
             </div>
 
             <div className="form-field">
-              <label className="form-label">Số hộ chiếu (Passport) *</label>
+              <label className="form-label">
+                Số hộ chiếu (Passport) *{renderOcrTag('id_number')}
+              </label>
               <input
-                className="input"
+                className={`input ${getOcrInputClass('id_number')}`.trim()}
                 required
                 value={form.id_number}
                 onChange={(e) => setForm({ ...form, id_number: e.target.value })}
@@ -582,8 +1055,11 @@ export default function ResidentFormModal({
             </div>
 
             <div className="form-field">
-              <label className="form-label">Ngày hết hạn hộ chiếu</label>
+              <label className="form-label">
+                Ngày hết hạn hộ chiếu{renderOcrTag('passport_expiry_date')}
+              </label>
               <DateInput
+                className={getOcrInputClass('passport_expiry_date')}
                 value={form.passport_expiry_date || ''}
                 onChange={(iso) => setForm({ ...form, passport_expiry_date: iso })}
               />
@@ -604,9 +1080,11 @@ export default function ResidentFormModal({
 
               <div className="form-grid">
                 <div className="form-field">
-                  <label className="form-label">Loại giấy tờ nhập cảnh / cư trú *</label>
+                  <label className="form-label">
+                    Loại giấy tờ nhập cảnh / cư trú *{renderOcrTag('entry_doc_type')}
+                  </label>
                   <select
-                    className="select"
+                    className={`select ${getOcrInputClass('entry_doc_type')}`.trim()}
                     value={form.entry_doc_type}
                     onChange={(e) => {
                       const nextDoc = e.target.value;
@@ -637,9 +1115,10 @@ export default function ResidentFormModal({
                 <div className="form-field">
                   <label className="form-label">
                     Số {form.entry_doc_type || 'Thẻ tạm trú / Thị thực / Miễn thị thực'}
+                    {renderOcrTag('visa_number')}
                   </label>
                   <input
-                    className="input"
+                    className={`input ${getOcrInputClass('visa_number')}`.trim()}
                     value={form.visa_number}
                     onChange={(e) => setForm({ ...form, visa_number: e.target.value })}
                     placeholder="Ví dụ: VN-LD2-90112 hoặc TRC-KR-22841"
@@ -647,8 +1126,11 @@ export default function ResidentFormModal({
                 </div>
 
                 <div className="form-field full">
-                  <label className="form-label">Ký hiệu thị thực (26 ký hiệu chuẩn)</label>
+                  <label className="form-label">
+                    Ký hiệu thị thực (26 ký hiệu chuẩn){renderOcrTag('visa_symbol')}
+                  </label>
                   <VisaSymbolSelect
+                    className={getOcrInputClass('visa_symbol')}
                     value={form.visa_symbol}
                     onChange={(sym) =>
                       setForm((prev) => ({
@@ -672,8 +1154,10 @@ export default function ResidentFormModal({
                 <div className="form-field">
                   <label className="form-label">
                     Ngày cấp ({form.entry_doc_type || 'Thẻ TT / Thị thực / Miễn TT'})
+                    {renderOcrTag('visa_issue_date')}
                   </label>
                   <DateInput
+                    className={getOcrInputClass('visa_issue_date')}
                     value={form.visa_issue_date || ''}
                     onChange={(iso) => setForm({ ...form, visa_issue_date: iso })}
                   />
@@ -682,8 +1166,10 @@ export default function ResidentFormModal({
                 <div className="form-field">
                   <label className="form-label">
                     Thời hạn / Ngày hết hạn ({form.entry_doc_type || 'Thẻ TT / Thị thực / Miễn TT'})
+                    {renderOcrTag('visa_expiry_date')}
                   </label>
                   <DateInput
+                    className={getOcrInputClass('visa_expiry_date')}
                     value={form.visa_expiry_date || ''}
                     onChange={(iso) => setForm({ ...form, visa_expiry_date: iso })}
                   />
@@ -692,17 +1178,22 @@ export default function ResidentFormModal({
             </div>
 
             <div className="form-field">
-              <label className="form-label">Ngày nhập cảnh</label>
+              <label className="form-label">
+                Ngày nhập cảnh{renderOcrTag('entry_date')}
+              </label>
               <DateInput
+                className={getOcrInputClass('entry_date')}
                 value={form.entry_date || ''}
                 onChange={(iso) => setForm({ ...form, entry_date: iso })}
               />
             </div>
 
             <div className="form-field">
-              <label className="form-label">Cửa khẩu nhập cảnh</label>
+              <label className="form-label">
+                Cửa khẩu nhập cảnh{renderOcrTag('entry_port')}
+              </label>
               <input
-                className="input"
+                className={`input ${getOcrInputClass('entry_port')}`.trim()}
                 value={form.entry_port}
                 onChange={(e) => setForm({ ...form, entry_port: e.target.value })}
                 placeholder="Sân bay Nội Bài, Cửa khẩu Hữu Nghị..."
@@ -710,9 +1201,11 @@ export default function ResidentFormModal({
             </div>
 
             <div className="form-field full">
-              <label className="form-label">Phân loại theo 04 Diện quản lý (Tầng 4) *</label>
+              <label className="form-label">
+                Phân loại theo 04 Diện quản lý (Tầng 4) *{renderOcrTag('foreigner_category')}
+              </label>
               <select
-                className="select"
+                className={`select ${getOcrInputClass('foreigner_category')}`.trim()}
                 value={form.foreigner_category}
                 onChange={(e) => {
                   setCategoryTouched(true);
@@ -1134,6 +1627,42 @@ export default function ResidentFormModal({
           />
         </div>
       </form>
+      </div>
+
+      {zoomedUrl ? (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (e.target === e.currentTarget) setZoomedUrl('');
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.82)',
+            zIndex: 120,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+        >
+          <button
+            type="button"
+            className="close-white-btn"
+            onClick={() => setZoomedUrl('')}
+            style={{ position: 'absolute', top: 16, right: 16 }}
+            aria-label="Đóng xem ảnh lớn"
+          >
+            <X size={20} />
+          </button>
+          <img
+            src={zoomedUrl}
+            alt="Ảnh giấy tờ phóng to"
+            style={{ maxWidth: '94vw', maxHeight: '88vh', borderRadius: 8, boxShadow: '0 8px 32px rgba(0,0,0,0.45)' }}
+          />
+        </div>
+      ) : null}
     </Modal>
   );
 }

@@ -80,6 +80,34 @@ export async function apiRequest(path, { method = 'GET', body, params, onUnautho
   return data;
 }
 
+export async function apiUpload(path, formData, { onUnauthorized } = {}) {
+  const token = getStoredToken();
+  const headers = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers,
+    body: formData,
+  });
+
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json') ? await res.json() : null;
+
+  handlePossibleAuthInvalid(path, res.status, data, onUnauthorized);
+
+  if (!res.ok) {
+    const err = new Error(data?.message || `Lỗi máy chủ (${res.status})`);
+    err.status = res.status;
+    err.code = data?.code;
+    throw err;
+  }
+
+  return data;
+}
+
 export async function downloadCsv(path, params = {}, fallbackName = 'export.csv') {
   const token = getStoredToken();
   const res = await fetch(`${API_BASE}${path}${buildQuery(params)}`, {
