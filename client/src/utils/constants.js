@@ -34,6 +34,63 @@ export const WORK_PERMIT_STATUSES = [
   'Miễn giấy phép lao động',
 ];
 
+export const FOREIGNER_STAY_GROUPS = [
+  {
+    key: 'under_16',
+    label: 'Dưới 16 ngày (< 16 ngày)',
+    shortLabel: 'Dưới 16 ngày',
+    rangeLabel: '< 16 ngày',
+    minDays: 0,
+    maxDays: 15,
+    color: '#2E7D32',
+  },
+  {
+    key: '16_to_30',
+    label: 'Từ 16 ngày đến 01 tháng (16 – 30 ngày)',
+    shortLabel: '16 ngày – 01 tháng',
+    rangeLabel: '16 – 30 ngày',
+    minDays: 16,
+    maxDays: 30,
+    color: '#388E3C',
+  },
+  {
+    key: '31_to_90',
+    label: 'Từ 01 tháng đến 03 tháng (31 – 90 ngày)',
+    shortLabel: '01 – 03 tháng',
+    rangeLabel: '31 – 90 ngày',
+    minDays: 31,
+    maxDays: 90,
+    color: '#689F38',
+  },
+  {
+    key: '91_to_180',
+    label: 'Từ 03 tháng đến 06 tháng (91 – 180 ngày)',
+    shortLabel: '03 – 06 tháng',
+    rangeLabel: '91 – 180 ngày',
+    minDays: 91,
+    maxDays: 180,
+    color: '#FBC02D',
+  },
+  {
+    key: '181_to_365',
+    label: 'Từ 06 tháng đến 01 năm (181 – 365 ngày)',
+    shortLabel: '06 tháng – 01 năm',
+    rangeLabel: '181 – 365 ngày',
+    minDays: 181,
+    maxDays: 365,
+    color: '#F57F17',
+  },
+  {
+    key: 'over_365',
+    label: 'Trên 01 năm (> 365 ngày)',
+    shortLabel: 'Trên 01 năm',
+    rangeLabel: '> 365 ngày',
+    minDays: 366,
+    maxDays: Infinity,
+    color: '#D84315',
+  },
+];
+
 export const FOREIGNER_CATEGORIES = [
   {
     code: 'Diện 1',

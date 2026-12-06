@@ -64,9 +64,9 @@ export function requireAnyPermission(perms = []) {
 }
 
 export function requireAdmin(req, res, next) {
-  if (!req.user?.isAdmin && !hasPermission(req.user, 'manage_users')) {
+  if (!req.user?.isAdmin) {
     return res.status(403).json({
-      message: 'Chỉ Quản trị viên mới có quyền truy cập phân hệ này.',
+      message: 'Chỉ Quản trị viên (Admin) mới có quyền truy cập chức năng này.',
     });
   }
   next();

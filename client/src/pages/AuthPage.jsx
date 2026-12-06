@@ -1,10 +1,19 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Lock, LogIn, UserPlus } from 'lucide-react';
+import { CheckCircle2, Lock, LogIn, ShieldCheck, UserPlus } from 'lucide-react';
 import UnitEmblem from '../components/UnitEmblem.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 
+function validatePasswordClient(pwd) {
+  const s = String(pwd || '');
+  if (s.length < 8) return 'Mật khẩu phải có tối thiểu 8 ký tự.';
+  if (!/[A-Z]/.test(s)) return 'Mật khẩu phải có ít nhất 1 chữ cái viết hoa (A-Z).';
+  if (!/[a-z]/.test(s)) return 'Mật khẩu phải có ít nhất 1 chữ cái viết thường (a-z).';
+  if (!/[0-9]/.test(s)) return 'Mật khẩu phải có ít nhất 1 chữ số (0-9).';
+  return '';
+}
+
 export default function AuthPage() {
-  const { login, register } = useAuth();
+  const { login, register, authNotice, clearAuthNotice } = useAuth();
   const [mode, setMode] = useState('login'); // login | register
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -26,6 +35,7 @@ export default function AuthPage() {
     e.preventDefault();
     setError('');
     setSuccess('');
+    if (clearAuthNotice) clearAuthNotice();
     setSubmitting(true);
     try {
       await login(identifier, password);
@@ -40,6 +50,14 @@ export default function AuthPage() {
     e.preventDefault();
     setError('');
     setSuccess('');
+    if (clearAuthNotice) clearAuthNotice();
+
+    const pwdErr = validatePasswordClient(regForm.password);
+    if (pwdErr) {
+      setError(pwdErr);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await register(regForm);
@@ -51,47 +69,40 @@ export default function AuthPage() {
     }
   };
 
-  const fillDemo = (user, pass) => {
-    setMode('login');
-    setIdentifier(user);
-    setPassword(pass);
-    setError('');
-  };
-
   return (
     <div className="auth-page">
       <div className="auth-container">
         <div className="auth-hero">
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 20 }}>
-              <UnitEmblem size={54} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 22 }}>
+              <UnitEmblem size={68} />
               <div>
-                <div style={{ fontSize: 12, fontWeight: 700, color: '#FBC02D', letterSpacing: '0.04em' }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: '#FBC02D', letterSpacing: '0.05em' }}>
                   CÔNG AN TỈNH THÁI NGUYÊN
                 </div>
-                <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: '0.02em' }}>
+                <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: '0.02em', lineHeight: 1.25 }}>
                   CÔNG AN PHƯỜNG QUYẾT THẮNG
                 </div>
-                <div style={{ fontSize: 12.5, opacity: 0.85 }}>
-                  Hệ thống Quản lý Cư trú • Đồng bộ đa người dùng
+                <div style={{ fontSize: 12.5, opacity: 0.88, marginTop: 2 }}>
+                  Hệ thống Quản lý Cư trú • An toàn &amp; Đồng bộ
                 </div>
               </div>
             </div>
 
-            <h2 style={{ margin: '0 0 12px', fontSize: 21, lineHeight: 1.38 }}>
+            <h2 style={{ margin: '0 0 12px', fontSize: 20.5, lineHeight: 1.38 }}>
               Quản lý cư trú Công dân Việt Nam &amp; Người nước ngoài trên một nền tảng thống nhất
             </h2>
             <p style={{ margin: 0, fontSize: 13.5, opacity: 0.9, lineHeight: 1.6 }}>
-              Hỗ trợ nhiều cán bộ truy cập và nhập liệu đồng thời qua mạng công khai, quản trị địa bàn
-              linh hoạt không giới hạn, phân quyền chi tiết RBAC và lưu nhật ký thao tác.
+              Hỗ trợ cán bộ truy cập và cập nhật dữ liệu đồng bộ, quản trị địa bàn linh hoạt, phân quyền
+              chi tiết theo vai trò và lưu vết đầy đủ nhật ký thao tác nghiệp vụ.
             </p>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 18, fontSize: 13 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9, marginTop: 18, fontSize: 13 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <CheckCircle2 size={16} color="#FBC02D" /> Theo dõi hạn tạm trú, Visa / TRC và Hộ chiếu tự động
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <CheckCircle2 size={16} color="#FBC02D" /> Hồ sơ 3 tầng thông suốt, gia hạn &amp; biến động tức thì
+                <CheckCircle2 size={16} color="#FBC02D" /> Tính thời gian cư trú NNN &amp; cảnh báo mốc hạn tức thì
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <CheckCircle2 size={16} color="#FBC02D" /> Báo cáo đa chiều, In ấn chuẩn đơn vị &amp; Xuất CSV Excel
@@ -99,27 +110,40 @@ export default function AuthPage() {
             </div>
           </div>
 
-          <div className="demo-accounts-box">
-            <div style={{ fontSize: 12, fontWeight: 700, color: '#FBC02D', textTransform: 'uppercase' }}>
-              Tài khoản mẫu kiểm thử nhanh (bấm để điền)
+          <div className="auth-security-note">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 7,
+                fontWeight: 700,
+                color: '#FBC02D',
+                textTransform: 'uppercase',
+                fontSize: 11.5,
+                marginBottom: 6,
+              }}
+            >
+              <ShieldCheck size={15} /> Quy định bảo mật &amp; truy cập hệ thống
             </div>
-            <button type="button" className="demo-btn" onClick={() => fillDemo('admin', 'Admin@123')}>
-              <strong>Admin toàn quyền:</strong> admin / Admin@123
-            </button>
-            <button type="button" className="demo-btn" onClick={() => fillDemo('canbo_diaban1', 'Member@123')}>
-              <strong>Cán bộ địa bàn (Tổ 1 &amp; 2, không có quyền xóa):</strong> canbo_diaban1 / Member@123
-            </button>
-            <button type="button" className="demo-btn" onClick={() => fillDemo('canbo_nnn', 'Member@123')}>
-              <strong>Cán bộ hồ sơ người nước ngoài:</strong> canbo_nnn / Member@123
-            </button>
-            <button type="button" className="demo-btn" onClick={() => fillDemo('canbo_baocao', 'Member@123')}>
-              <strong>Cán bộ tổng hợp báo cáo (Chỉ xem &amp; Xuất CSV):</strong> canbo_baocao / Member@123
-            </button>
+            Chỉ cán bộ được Quản trị viên phê duyệt và cấp quyền mới được phép truy cập dữ liệu cư trú.
+            Vui lòng bảo mật thông tin đăng nhập cá nhân và đăng xuất sau khi hoàn thành phiên làm việc.
           </div>
         </div>
 
         <div className="auth-form-panel">
-          <div style={{ marginBottom: 22 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 }}>
+            <UnitEmblem size={44} />
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: '#F57F17', letterSpacing: '0.04em' }}>
+                CÔNG AN PHƯỜNG QUYẾT THẮNG
+              </div>
+              <div style={{ fontSize: 16.5, fontWeight: 800, color: '#1B5E20' }}>
+                {mode === 'login' ? 'Đăng nhập hệ thống' : 'Đăng ký tài khoản cán bộ'}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ marginBottom: 20 }}>
             <div className="tab-pills">
               <button
                 type="button"
@@ -148,6 +172,7 @@ export default function AuthPage() {
             </div>
           </div>
 
+          {authNotice ? <div className="alert-box alert-warning">{authNotice}</div> : null}
           {error ? <div className="alert-box alert-error">{error}</div> : null}
           {success ? <div className="alert-box alert-success">{success}</div> : null}
 
@@ -158,9 +183,10 @@ export default function AuthPage() {
                 <input
                   className="input"
                   required
+                  autoComplete="username"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="Ví dụ: admin hoặc admin@quyetthang.ca.vn"
+                  placeholder="Nhập tên đăng nhập hoặc email"
                 />
               </div>
               <div className="form-field">
@@ -169,6 +195,7 @@ export default function AuthPage() {
                   type="password"
                   className="input"
                   required
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Nhập mật khẩu"
@@ -188,9 +215,10 @@ export default function AuthPage() {
                   <input
                     className="input"
                     required
+                    autoComplete="username"
                     value={regForm.username}
                     onChange={(e) => setRegForm({ ...regForm, username: e.target.value })}
-                    placeholder="canbo_to3"
+                    placeholder="Nhập tên đăng nhập (a-z, 0-9, _)"
                   />
                 </div>
                 <div className="form-field">
@@ -211,7 +239,7 @@ export default function AuthPage() {
                   required
                   value={regForm.full_name}
                   onChange={(e) => setRegForm({ ...regForm, full_name: e.target.value })}
-                  placeholder="Nguyễn Văn A"
+                  placeholder="Nhập đầy đủ họ và tên"
                 />
               </div>
 
@@ -221,21 +249,26 @@ export default function AuthPage() {
                   type="email"
                   className="input"
                   required
+                  autoComplete="email"
                   value={regForm.email}
                   onChange={(e) => setRegForm({ ...regForm, email: e.target.value })}
-                  placeholder="email@quyetthang.ca.vn"
+                  placeholder="Nhập địa chỉ email"
                 />
               </div>
 
               <div className="form-field">
-                <label className="form-label">Mật khẩu (tối thiểu 6 ký tự) *</label>
+                <label className="form-label">
+                  Mật khẩu (tối thiểu 8 ký tự gồm chữ hoa, chữ thường, số) *
+                </label>
                 <input
                   type="password"
                   className="input"
                   required
-                  minLength={6}
+                  minLength={8}
+                  autoComplete="new-password"
                   value={regForm.password}
                   onChange={(e) => setRegForm({ ...regForm, password: e.target.value })}
+                  placeholder="Ít nhất 8 ký tự, có chữ hoa, thường và số"
                 />
               </div>
 
@@ -245,7 +278,7 @@ export default function AuthPage() {
                   className="input"
                   value={regForm.note}
                   onChange={(e) => setRegForm({ ...regForm, note: e.target.value })}
-                  placeholder="Ví dụ: Cán bộ địa bàn phụ trách Tổ dân phố 3"
+                  placeholder="Ví dụ: Cán bộ địa bàn phụ trách Tổ dân phố..."
                 />
               </div>
 

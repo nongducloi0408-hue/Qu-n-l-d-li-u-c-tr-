@@ -14,7 +14,14 @@ import {
   VISA_TYPES,
   WORK_PERMIT_STATUSES,
 } from '../utils/constants.js';
-import { addDaysToIso, calcAgeFromIso, getEditableAreas, getTodayIso } from '../utils/format.js';
+import {
+  addDaysToIso,
+  calcAgeFromIso,
+  computeForeignerStayDurationClient,
+  formatDate,
+  getEditableAreas,
+  getTodayIso,
+} from '../utils/format.js';
 
 export default function ResidentFormModal({
   user,
@@ -99,6 +106,7 @@ export default function ResidentFormModal({
   const [error, setError] = useState('');
 
   const isForeigner = form.subject_type === 'foreigner';
+  const stayDuration = isForeigner ? computeForeignerStayDurationClient(form) : null;
 
   const makeBlankChild = (subjectType, parentNationality) => ({
     full_name: '',
@@ -831,6 +839,43 @@ export default function ResidentFormModal({
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div
+              className="form-field full"
+              style={{
+                background: '#fffdf5',
+                border: '1px solid #f7d97e',
+                borderRadius: 10,
+                padding: '10px 14px',
+              }}
+            >
+              <div style={{ fontSize: 12, fontWeight: 700, color: '#9a5b00', marginBottom: 4 }}>
+                Tự động tính thời gian cư trú (Người nước ngoài)
+              </div>
+              {stayDuration ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', fontSize: 13 }}>
+                  <span>
+                    Tổng số ngày: <strong style={{ color: '#1B5E20', fontSize: 15 }}>{stayDuration.days} ngày</strong>
+                  </span>
+                  <span>•</span>
+                  <span>
+                    Quy đổi: <strong>{stayDuration.ymd.fullLabel}</strong>
+                  </span>
+                  <span>•</span>
+                  <span className="badge badge-warning">
+                    {stayDuration.group?.label}
+                  </span>
+                  <div style={{ width: '100%', fontSize: 11.5, color: '#647868' }}>
+                    Tính từ {formatDate(stayDuration.startIso)} đến {formatDate(stayDuration.endIso)}
+                    {stayDuration.usedToday ? ' (tính đến ngày hiện tại)' : ''}
+                  </div>
+                </div>
+              ) : (
+                <div style={{ fontSize: 12.5, color: '#647868' }}>
+                  Nhập Ngày đến / Ngày nhập cảnh và Ngày hết hạn tạm trú để tự động tính số ngày cư trú.
+                </div>
+              )}
             </div>
           </>
         )}

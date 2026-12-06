@@ -1,3 +1,168 @@
+export const FOREIGNER_STAY_GROUPS = [
+  {
+    key: 'under_16',
+    label: 'Dưới 16 ngày (< 16 ngày)',
+    shortLabel: 'Dưới 16 ngày',
+    rangeLabel: '< 16 ngày',
+    minDays: 0,
+    maxDays: 15,
+    color: '#2E7D32',
+  },
+  {
+    key: '16_to_30',
+    label: 'Từ 16 ngày đến 01 tháng (16 – 30 ngày)',
+    shortLabel: '16 ngày – 01 tháng',
+    rangeLabel: '16 – 30 ngày',
+    minDays: 16,
+    maxDays: 30,
+    color: '#388E3C',
+  },
+  {
+    key: '31_to_90',
+    label: 'Từ 01 tháng đến 03 tháng (31 – 90 ngày)',
+    shortLabel: '01 – 03 tháng',
+    rangeLabel: '31 – 90 ngày',
+    minDays: 31,
+    maxDays: 90,
+    color: '#689F38',
+  },
+  {
+    key: '91_to_180',
+    label: 'Từ 03 tháng đến 06 tháng (91 – 180 ngày)',
+    shortLabel: '03 – 06 tháng',
+    rangeLabel: '91 – 180 ngày',
+    minDays: 91,
+    maxDays: 180,
+    color: '#FBC02D',
+  },
+  {
+    key: '181_to_365',
+    label: 'Từ 06 tháng đến 01 năm (181 – 365 ngày)',
+    shortLabel: '06 tháng – 01 năm',
+    rangeLabel: '181 – 365 ngày',
+    minDays: 181,
+    maxDays: 365,
+    color: '#F57F17',
+  },
+  {
+    key: 'over_365',
+    label: 'Trên 01 năm (> 365 ngày)',
+    shortLabel: 'Trên 01 năm',
+    rangeLabel: '> 365 ngày',
+    minDays: 366,
+    maxDays: Infinity,
+    color: '#D84315',
+  },
+];
+
+function isoToUtcMs(isoStr) {
+  const [y, m, d] = isoStr.split('-').map(Number);
+  return Date.UTC(y, m - 1, d);
+}
+
+function calcCalendarYmd(startIso, endIso) {
+  if (!startIso || !endIso || endIso < startIso) {
+    return { years: 0, months: 0, days: 0, fullLabel: '0 năm 0 tháng 0 ngày', shortLabel: '0 ngày' };
+  }
+  const [sy, sm, sd] = startIso.split('-').map(Number);
+  const [ey, em, ed] = endIso.split('-').map(Number);
+
+  let years = ey - sy;
+  let months = em - sm;
+  let days = ed - sd;
+
+  if (days < 0) {
+    months -= 1;
+    // Số ngày của tháng liền trước tháng kết thúc
+    const daysInPrevMonth = new Date(Date.UTC(ey, em - 1, 0)).getUTCDate();
+    days += daysInPrevMonth;
+  }
+  if (months < 0) {
+    years -= 1;
+    months += 12;
+  }
+
+  const fullLabel = `${years} năm ${months} tháng ${days} ngày`;
+  const parts = [];
+  if (years > 0) parts.push(`${years} năm`);
+  if (months > 0) parts.push(`${months} tháng`);
+  if (days > 0 || parts.length === 0) parts.push(`${days} ngày`);
+
+  return { years, months, days, fullLabel, shortLabel: parts.join(' ') };
+}
+
+export function classifyForeignerStayGroup(days) {
+  if (days === null || days === undefined || !Number.isFinite(days)) return null;
+  if (days < 16) return FOREIGNER_STAY_GROUPS[0];
+  if (days <= 30) return FOREIGNER_STAY_GROUPS[1];
+  if (days <= 90) return FOREIGNER_STAY_GROUPS[2];
+  if (days <= 180) return FOREIGNER_STAY_GROUPS[3];
+  if (days <= 365) return FOREIGNER_STAY_GROUPS[4];
+  return FOREIGNER_STAY_GROUPS[5];
+}
+
+export function computeForeignerStayDuration(resident) {
+  if (!resident || resident.subject_type !== 'foreigner') {
+    return {
+      stay_duration_days: null,
+      stay_duration_ymd: null,
+      stay_duration_ymd_label: '',
+      stay_duration_ymd_short: '',
+      stay_duration_group: null,
+      stay_duration_group_label: '',
+      stay_duration_group_short: '',
+      stay_duration_start: null,
+      stay_duration_end: null,
+      stay_duration_used_today: false,
+      stay_duration_elapsed_days: null,
+    };
+  }
+
+  const startIso = normalizeDateToIso(resident.registration_date) || normalizeDateToIso(resident.entry_date);
+  const todayIso = getTodayIso();
+  const explicitEndIso = normalizeDateToIso(resident.expiry_date);
+  const usedToday = !explicitEndIso && resident.residence_status !== 'Đã chuyển đi';
+  const endIso = explicitEndIso || (usedToday ? todayIso : null);
+
+  if (!startIso || !endIso) {
+    return {
+      stay_duration_days: null,
+      stay_duration_ymd: null,
+      stay_duration_ymd_label: '',
+      stay_duration_ymd_short: '',
+      stay_duration_group: null,
+      stay_duration_group_label: '',
+      stay_duration_group_short: '',
+      stay_duration_start: startIso || null,
+      stay_duration_end: endIso || null,
+      stay_duration_used_today: usedToday,
+      stay_duration_elapsed_days: null,
+    };
+  }
+
+  const diffDays = Math.max(0, Math.round((isoToUtcMs(endIso) - isoToUtcMs(startIso)) / 86400000));
+  const ymd = calcCalendarYmd(startIso, endIso);
+  const group = classifyForeignerStayGroup(diffDays);
+  const elapsedDays =
+    resident.residence_status !== 'Đã chuyển đi' && startIso <= todayIso
+      ? Math.max(0, Math.round((isoToUtcMs(todayIso) - isoToUtcMs(startIso)) / 86400000))
+      : null;
+
+  return {
+    stay_duration_days: diffDays,
+    stay_duration_ymd: ymd,
+    stay_duration_ymd_label: ymd.fullLabel,
+    stay_duration_ymd_short: ymd.shortLabel,
+    stay_duration_group: group?.key || null,
+    stay_duration_group_label: group?.label || '',
+    stay_duration_group_short: group?.shortLabel || '',
+    stay_duration_start: startIso,
+    stay_duration_end: endIso,
+    stay_duration_used_today: usedToday,
+    stay_duration_elapsed_days: elapsedDays,
+  };
+}
+
 export const FOREIGNER_CATEGORIES = [
   {
     code: 'Diện 1',
@@ -352,6 +517,7 @@ export function normalizeResidentChildrenPayload(
 
 export function enrichResident(row) {
   const validity = computeValidity(row);
+  const stayDuration = computeForeignerStayDuration(row);
   const children = parseChildrenJson(row.children_json);
   return {
     ...row,
@@ -360,6 +526,7 @@ export function enrichResident(row) {
     children_count: Number(row.children_count || children.length || 0),
     children,
     ...validity,
+    ...stayDuration,
     age: calculateAge(row.dob),
   };
 }

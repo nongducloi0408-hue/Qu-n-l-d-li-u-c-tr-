@@ -3,7 +3,7 @@ import { queryAll, queryOne } from '../db/adapter.js';
 import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
 import { buildAreaFilter, requirePermission } from '../middleware/rbac.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { enrichResident, FOREIGNER_CATEGORIES } from '../utils/status.js';
+import { enrichResident, FOREIGNER_CATEGORIES, FOREIGNER_STAY_GROUPS } from '../utils/status.js';
 
 const router = express.Router();
 
@@ -105,6 +105,23 @@ router.get(
       };
     });
 
+    const byForeignerStayDuration = FOREIGNER_STAY_GROUPS.map((grp) => {
+      const list = foreignResidents.filter((r) => r.stay_duration_group === grp.key);
+      return {
+        key: grp.key,
+        label: grp.label,
+        shortLabel: grp.shortLabel,
+        rangeLabel: grp.rangeLabel,
+        color: grp.color,
+        count: list.length,
+        percentage: foreignResidents.length
+          ? Math.round((list.length / foreignResidents.length) * 1000) / 10
+          : 0,
+        expiring: list.filter((r) => r.validity_status === 'expiring').length,
+        expired: list.filter((r) => r.validity_status === 'expired').length,
+      };
+    });
+
     // Danh sách địa bàn động từ CSDL
     const dbAreas = await queryAll(
       'SELECT id, name, code, sort_order FROM areas WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'
@@ -174,6 +191,7 @@ router.get(
       byResidenceType,
       bySubjectType,
       byForeignerCategory,
+      byForeignerStayDuration,
       byArea,
       monthlyTrend: monthBuckets,
       alerts,

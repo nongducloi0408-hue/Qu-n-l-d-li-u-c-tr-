@@ -326,3 +326,68 @@ export function MonthlyTrendChart({ data = [] }) {
     </div>
   );
 }
+
+export function ForeignerStayDurationChart({ data = [], onSelectGroup }) {
+  const maxVal = Math.max(1, ...data.map((d) => d.count));
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+      {data.map((row) => {
+        const widthPct = (row.count / maxVal) * 100;
+        return (
+          <div
+            key={row.key}
+            onClick={() => onSelectGroup && onSelectGroup(row)}
+            style={{
+              cursor: onSelectGroup ? 'pointer' : 'default',
+              padding: '4px 6px',
+              borderRadius: 8,
+              transition: 'background 0.12s ease',
+            }}
+            title={onSelectGroup ? `Bấm để xem danh sách: ${row.label}` : row.label}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 12.5,
+                marginBottom: 4,
+              }}
+            >
+              <span style={{ fontWeight: 600, color: '#162619' }}>{row.label}</span>
+              <span style={{ color: '#415545', whiteSpace: 'nowrap' }}>
+                <strong style={{ color: '#1B5E20' }}>{row.count}</strong> người ({row.percentage ?? 0}%)
+                {row.expired + row.expiring > 0 ? (
+                  <span style={{ color: '#c62828', fontWeight: 600 }}>
+                    {' '}
+                    • {row.expired + row.expiring} cảnh báo
+                  </span>
+                ) : null}
+              </span>
+            </div>
+            <div
+              style={{
+                height: 13,
+                background: '#edf3ed',
+                borderRadius: 999,
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: `${row.count > 0 ? Math.max(4, widthPct) : 0}%`,
+                  height: '100%',
+                  background: row.color || '#2E7D32',
+                  borderRadius: 999,
+                  transition: 'width 0.25s ease',
+                }}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

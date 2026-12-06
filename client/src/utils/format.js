@@ -1,3 +1,5 @@
+import { FOREIGNER_STAY_GROUPS } from './constants.js';
+
 export function formatDate(dateStr) {
   if (!dateStr) return '—';
   const raw = String(dateStr).trim();
@@ -101,4 +103,111 @@ export function getResidenceStatusBadgeClass(status) {
     default:
       return 'badge badge-neutral';
   }
+}
+
+function normalizeIsoSimple(dateStr) {
+  if (!dateStr) return null;
+  const raw = String(dateStr).trim();
+  const isoMatch = raw.slice(0, 10).match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+    return null;
+  }
+  const viMatch = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (viMatch) {
+    const d = Number(viMatch[1]);
+    const m = Number(viMatch[2]);
+    const y = Number(viMatch[3]);
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  return null;
+}
+
+function isoToUtcMs(isoStr) {
+  const [y, m, d] = isoStr.split('-').map(Number);
+  return Date.UTC(y, m - 1, d);
+}
+
+function calcCalendarYmdClient(startIso, endIso) {
+  if (!startIso || !endIso || endIso < startIso) {
+    return { years: 0, months: 0, days: 0, fullLabel: '0 năm 0 tháng 0 ngày', shortLabel: '0 ngày' };
+  }
+  const [sy, sm, sd] = startIso.split('-').map(Number);
+  const [ey, em, ed] = endIso.split('-').map(Number);
+
+  let years = ey - sy;
+  let months = em - sm;
+  let days = ed - sd;
+
+  if (days < 0) {
+    months -= 1;
+    const daysInPrevMonth = new Date(Date.UTC(ey, em - 1, 0)).getUTCDate();
+    days += daysInPrevMonth;
+  }
+  if (months < 0) {
+    years -= 1;
+    months += 12;
+  }
+
+  const fullLabel = `${years} năm ${months} tháng ${days} ngày`;
+  const parts = [];
+  if (years > 0) parts.push(`${years} năm`);
+  if (months > 0) parts.push(`${months} tháng`);
+  if (days > 0 || parts.length === 0) parts.push(`${days} ngày`);
+
+  return { years, months, days, fullLabel, shortLabel: parts.join(' ') };
+}
+
+export function classifyForeignerStayGroupClient(days) {
+  if (days === null || days === undefined || !Number.isFinite(days)) return null;
+  if (days < 16) return FOREIGNER_STAY_GROUPS[0];
+  if (days <= 30) return FOREIGNER_STAY_GROUPS[1];
+  if (days <= 90) return FOREIGNER_STAY_GROUPS[2];
+  if (days <= 180) return FOREIGNER_STAY_GROUPS[3];
+  if (days <= 365) return FOREIGNER_STAY_GROUPS[4];
+  return FOREIGNER_STAY_GROUPS[5];
+}
+
+export function computeForeignerStayDurationClient({
+  registration_date,
+  entry_date,
+  expiry_date,
+  residence_status,
+} = {}) {
+  const startIso = normalizeIsoSimple(registration_date) || normalizeIsoSimple(entry_date);
+  const todayIso = getTodayIso();
+  const explicitEndIso = normalizeIsoSimple(expiry_date);
+  const usedToday = !explicitEndIso && residence_status !== 'Đã chuyển đi';
+  const endIso = explicitEndIso || (usedToday ? todayIso : null);
+
+  if (!startIso || !endIso) {
+    return null;
+  }
+
+  const diffDays = Math.max(0, Math.round((isoToUtcMs(endIso) - isoToUtcMs(startIso)) / 86400000));
+  const ymd = calcCalendarYmdClient(startIso, endIso);
+  const group = classifyForeignerStayGroupClient(diffDays);
+  const elapsedDays =
+    residence_status !== 'Đã chuyển đi' && startIso <= todayIso
+      ? Math.max(0, Math.round((isoToUtcMs(todayIso) - isoToUtcMs(startIso)) / 86400000))
+      : null;
+
+  return {
+    days: diffDays,
+    ymd,
+    group,
+    startIso,
+    endIso,
+    usedToday,
+    elapsedDays,
+  };
 }

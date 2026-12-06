@@ -6,6 +6,12 @@ const API_BASE = rawApiUrl
     : `${rawApiUrl}/api`
   : '/api';
 
+let globalAuthFailureHandler = null;
+
+export function setAuthFailureHandler(handler) {
+  globalAuthFailureHandler = typeof handler === 'function' ? handler : null;
+}
+
 export function getStoredToken() {
   return localStorage.getItem(TOKEN_KEY) || '';
 }
@@ -29,6 +35,24 @@ function buildQuery(params = {}) {
   return str ? `?${str}` : '';
 }
 
+const INVALID_ACCOUNT_CODES = new Set(['ACCOUNT_LOCKED', 'ACCOUNT_PENDING', 'NO_ROLE']);
+
+function handlePossibleAuthInvalid(path, status, data, onUnauthorized) {
+  const isAuthEndpoint = path === '/auth/login' || path === '/auth/register';
+  if (isAuthEndpoint) return;
+
+  const isInvalidAccount =
+    status === 401 || (status === 403 && data?.code && INVALID_ACCOUNT_CODES.has(data.code));
+
+  if (!isInvalidAccount) return;
+
+  if (onUnauthorized) {
+    onUnauthorized(data?.message, data?.code);
+  } else if (globalAuthFailureHandler) {
+    globalAuthFailureHandler(data?.message, data?.code);
+  }
+}
+
 export async function apiRequest(path, { method = 'GET', body, params, onUnauthorized } = {}) {
   const token = getStoredToken();
   const headers = {
@@ -44,12 +68,10 @@ export async function apiRequest(path, { method = 'GET', body, params, onUnautho
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 
-  if (res.status === 401 && onUnauthorized) {
-    onUnauthorized();
-  }
-
   const contentType = res.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await res.json() : null;
+
+  handlePossibleAuthInvalid(path, res.status, data, onUnauthorized);
 
   if (!res.ok) {
     const err = new Error(data?.message || `Lỗi máy chủ (${res.status})`);
@@ -69,12 +91,14 @@ export async function downloadCsv(path, params = {}, fallbackName = 'export.csv'
 
   if (!res.ok) {
     let message = 'Không thể xuất file CSV.';
+    let data = null;
     try {
-      const json = await res.json();
-      if (json?.message) message = json.message;
+      data = await res.json();
+      if (data?.message) message = data.message;
     } catch {
       // ignore
     }
+    handlePossibleAuthInvalid(path, res.status, data);
     throw new Error(message);
   }
 

@@ -21,8 +21,7 @@ export default function Sidebar({
   mobileOpen,
   onCloseMobile,
 }) {
-  const canAdmin =
-    user?.isAdmin || hasPerm(user, 'manage_users') || hasPerm(user, 'manage_areas');
+  const canAdmin = Boolean(user?.isAdmin || hasPerm(user, 'manage_areas'));
 
   const navItems = [
     { id: 'dashboard', label: 'Tổng quan (Tầng 1)', icon: LayoutDashboard, section: 'main' },

@@ -1,9 +1,11 @@
 import express from 'express';
-import { execute, queryAll, queryOne } from '../db/adapter.js';
+import bcrypt from 'bcryptjs';
+import { execute, queryAll, queryOne, runTransaction } from '../db/adapter.js';
 import { authenticateToken, loadUserWithRole, requireActiveUser } from '../middleware/auth.js';
 import { ALL_PERMISSIONS, requireAdmin } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { parsePositiveIntId, validateStrongPassword } from '../utils/security.js';
 import { getNowTimestamp } from '../utils/status.js';
 
 const router = express.Router();
@@ -69,13 +71,70 @@ router.get(
 router.put(
   '/users/:id',
   asyncHandler(async (req, res) => {
-    const targetId = Number(req.params.id);
+    const targetId = parsePositiveIntId(req.params.id);
+    if (!targetId) {
+      return res.status(400).json({ message: 'ID tài khoản không hợp lệ.' });
+    }
+
     const existing = await loadUserWithRole(targetId);
     if (!existing) {
       return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
     }
 
-    const { status, role_id, allowed_areas, allowed_permissions } = req.body || {};
+    const {
+      full_name,
+      phone,
+      username,
+      email,
+      note,
+      status,
+      role_id,
+      allowed_areas,
+      allowed_permissions,
+      new_password,
+    } = req.body || {};
+
+    const nextFullName =
+      full_name !== undefined ? String(full_name).trim() : existing.full_name;
+    if (!nextFullName) {
+      return res.status(400).json({ message: 'Họ và tên không được để trống.' });
+    }
+
+    const nextPhone = phone !== undefined ? String(phone || '').trim() : existing.phone || '';
+    const nextNote = note !== undefined ? String(note || '').trim() : existing.note || '';
+
+    const nextUsername =
+      username !== undefined ? String(username).trim().toLowerCase() : existing.username;
+    if (!nextUsername || nextUsername.length < 3) {
+      return res.status(400).json({ message: 'Tên đăng nhập phải có ít nhất 3 ký tự.' });
+    }
+    if (!/^[a-z0-9_.-]+$/.test(nextUsername)) {
+      return res.status(400).json({
+        message: 'Tên đăng nhập chỉ gồm chữ thường, số và ký tự _ . -',
+      });
+    }
+
+    const dupUsername = await queryOne(
+      'SELECT id FROM users WHERE lower(username) = ? AND id != ?',
+      [nextUsername, targetId]
+    );
+    if (dupUsername) {
+      return res.status(409).json({ message: `Tên đăng nhập "${nextUsername}" đã được sử dụng.` });
+    }
+
+    const nextEmail = email !== undefined ? String(email).trim().toLowerCase() : existing.email;
+    if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      return res.status(400).json({ message: 'Địa chỉ email không hợp lệ.' });
+    }
+
+    const dupEmail = await queryOne(
+      'SELECT id FROM users WHERE lower(email) = ? AND id != ?',
+      [nextEmail, targetId]
+    );
+    if (dupEmail) {
+      return res.status(409).json({ message: `Email "${nextEmail}" đã được đăng ký cho tài khoản khác.` });
+    }
+
     const allowedStatuses = ['pending', 'active', 'locked'];
     const nextStatus = status ?? existing.status;
 
@@ -84,7 +143,9 @@ router.put(
     }
 
     if (targetId === req.user.id && nextStatus !== 'active') {
-      return res.status(400).json({ message: 'Không thể tự khóa tài khoản Quản trị viên đang đăng nhập.' });
+      return res.status(400).json({
+        message: 'Không thể tự khóa hoặc chuyển trạng thái chờ duyệt cho tài khoản đang đăng nhập.',
+      });
     }
 
     const nextRoleId = role_id === undefined ? existing.role_id : role_id ? Number(role_id) : null;
@@ -92,11 +153,47 @@ router.put(
       return res.status(400).json({ message: 'Vui lòng chọn vai trò trước khi kích hoạt tài khoản.' });
     }
 
+    let nextRole = null;
     if (nextRoleId) {
-      const role = await queryOne('SELECT id FROM roles WHERE id = ?', [nextRoleId]);
-      if (!role) {
+      nextRole = await queryOne('SELECT id, name, is_admin FROM roles WHERE id = ?', [nextRoleId]);
+      if (!nextRole) {
         return res.status(400).json({ message: 'Vai trò được chọn không tồn tại.' });
       }
+    }
+
+    if (targetId === req.user.id && (!nextRole || !nextRole.is_admin)) {
+      return res.status(400).json({
+        message: 'Không thể tự gỡ bỏ vai trò Quản trị viên của chính tài khoản đang đăng nhập.',
+      });
+    }
+
+    if (existing.isAdmin && existing.status === 'active') {
+      const losingActiveAdmin = nextStatus !== 'active' || !nextRole?.is_admin;
+      if (losingActiveAdmin) {
+        const otherAdmins = await queryOne(
+          `SELECT COUNT(*) AS count
+           FROM users u
+           INNER JOIN roles r ON u.role_id = r.id
+           WHERE r.is_admin = 1 AND u.status = 'active' AND u.id != ?`,
+          [targetId]
+        );
+        if (Number(otherAdmins?.count || 0) === 0) {
+          return res.status(400).json({
+            message:
+              'Không thể khóa hoặc hạ quyền tài khoản Quản trị viên (Admin) cuối cùng đang hoạt động.',
+          });
+        }
+      }
+    }
+
+    let nextPasswordHash = null;
+    const hasPasswordReset = new_password !== undefined && String(new_password).trim() !== '';
+    if (hasPasswordReset) {
+      const pwdCheck = validateStrongPassword(new_password);
+      if (!pwdCheck.valid) {
+        return res.status(400).json({ message: pwdCheck.message });
+      }
+      nextPasswordHash = bcrypt.hashSync(String(new_password), 10);
     }
 
     const rawCurrent = await queryOne(
@@ -128,18 +225,65 @@ router.put(
       }
     }
 
-    await execute(
-      `UPDATE users
-       SET status = ?, role_id = ?, allowed_areas_json = ?, allowed_permissions_json = ?, updated_at = ?
-       WHERE id = ?`,
-      [nextStatus, nextRoleId, nextAreasJson, nextPermsJson, getNowTimestamp(), targetId]
-    );
+    const now = getNowTimestamp();
+    if (nextPasswordHash) {
+      await execute(
+        `UPDATE users
+         SET full_name = ?, phone = ?, username = ?, email = ?, note = ?,
+             status = ?, role_id = ?, allowed_areas_json = ?, allowed_permissions_json = ?,
+             password_hash = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          nextFullName,
+          nextPhone,
+          nextUsername,
+          nextEmail,
+          nextNote,
+          nextStatus,
+          nextRoleId,
+          nextAreasJson,
+          nextPermsJson,
+          nextPasswordHash,
+          now,
+          targetId,
+        ]
+      );
+    } else {
+      await execute(
+        `UPDATE users
+         SET full_name = ?, phone = ?, username = ?, email = ?, note = ?,
+             status = ?, role_id = ?, allowed_areas_json = ?, allowed_permissions_json = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        [
+          nextFullName,
+          nextPhone,
+          nextUsername,
+          nextEmail,
+          nextNote,
+          nextStatus,
+          nextRoleId,
+          nextAreasJson,
+          nextPermsJson,
+          now,
+          targetId,
+        ]
+      );
+    }
 
     const updated = await loadUserWithRole(targetId);
 
     let action = 'UPDATE_ROLE';
     if (existing.status === 'pending' && nextStatus === 'active') action = 'APPROVE_USER';
     else if (nextStatus === 'locked' && existing.status !== 'locked') action = 'LOCK_USER';
+    else if (
+      nextFullName !== existing.full_name ||
+      nextUsername !== existing.username ||
+      nextEmail !== existing.email ||
+      hasPasswordReset
+    ) {
+      action = 'UPDATE';
+    }
 
     const areaDisplay = updated.allowedAreaNames.includes('ALL')
       ? 'Toàn địa bàn'
@@ -151,10 +295,68 @@ router.put(
       entityType: 'user',
       entityId: updated.id,
       entityLabel: `${updated.full_name} (${updated.username})`,
-      details: `Trạng thái: ${updated.status}, Vai trò: ${updated.role_name}, Phạm vi: ${areaDisplay}, Quyền: ${updated.permissions.join(', ')}`,
+      details: `Trạng thái: ${updated.status}, Vai trò: ${updated.role_name}, Phạm vi: ${areaDisplay}, Quyền: ${updated.permissions.join(', ')}${
+        hasPasswordReset ? ', Đã đặt lại mật khẩu mới' : ''
+      }`,
     });
 
     res.json({ user: updated });
+  })
+);
+
+router.delete(
+  '/users/:id',
+  asyncHandler(async (req, res) => {
+    const targetId = parsePositiveIntId(req.params.id);
+    if (!targetId) {
+      return res.status(400).json({ message: 'ID tài khoản không hợp lệ.' });
+    }
+
+    if (targetId === req.user.id) {
+      return res.status(400).json({ message: 'Không thể tự xóa chính tài khoản đang đăng nhập.' });
+    }
+
+    const existing = await loadUserWithRole(targetId);
+    if (!existing) {
+      return res.status(404).json({ message: 'Không tìm thấy tài khoản.' });
+    }
+
+    if (existing.isAdmin && existing.status === 'active') {
+      const otherAdmins = await queryOne(
+        `SELECT COUNT(*) AS count
+         FROM users u
+         INNER JOIN roles r ON u.role_id = r.id
+         WHERE r.is_admin = 1 AND u.status = 'active' AND u.id != ?`,
+        [targetId]
+      );
+      if (Number(otherAdmins?.count || 0) === 0) {
+        return res.status(400).json({
+          message: 'Không thể xóa tài khoản Quản trị viên (Admin) cuối cùng đang hoạt động.',
+        });
+      }
+    }
+
+    await runTransaction(async () => {
+      // Giữ lại toàn bộ lịch sử tên/tài khoản trong audit_logs và residence_events trước khi xóa user
+      await execute('UPDATE audit_logs SET user_id = NULL WHERE user_id = ?', [targetId]);
+      await execute('UPDATE residence_events SET performed_by = NULL WHERE performed_by = ?', [targetId]);
+      await execute('UPDATE residents SET created_by = NULL WHERE created_by = ?', [targetId]);
+      await execute('UPDATE residents SET updated_by = NULL WHERE updated_by = ?', [targetId]);
+      await execute('UPDATE households SET created_by = NULL WHERE created_by = ?', [targetId]);
+      await execute('UPDATE households SET updated_by = NULL WHERE updated_by = ?', [targetId]);
+      await execute('DELETE FROM users WHERE id = ?', [targetId]);
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'DELETE',
+      entityType: 'user',
+      entityId: existing.id,
+      entityLabel: `${existing.full_name} (${existing.username})`,
+      details: `Xóa tài khoản "${existing.full_name}" (@${existing.username}, vai trò: ${existing.role_name}). Lịch sử nhật ký thao tác được bảo toàn.`,
+    });
+
+    res.json({ message: `Đã xóa tài khoản "${existing.full_name}".` });
   })
 );
 
@@ -250,7 +452,11 @@ router.post(
 router.put(
   '/roles/:id',
   asyncHandler(async (req, res) => {
-    const existing = await queryOne('SELECT * FROM roles WHERE id = ?', [req.params.id]);
+    const roleId = parsePositiveIntId(req.params.id);
+    if (!roleId) {
+      return res.status(400).json({ message: 'ID vai trò không hợp lệ.' });
+    }
+    const existing = await queryOne('SELECT * FROM roles WHERE id = ?', [roleId]);
     if (!existing) {
       return res.status(404).json({ message: 'Không tìm thấy vai trò.' });
     }
@@ -319,7 +525,11 @@ router.put(
 router.delete(
   '/roles/:id',
   asyncHandler(async (req, res) => {
-    const existing = await queryOne('SELECT * FROM roles WHERE id = ?', [req.params.id]);
+    const roleId = parsePositiveIntId(req.params.id);
+    if (!roleId) {
+      return res.status(400).json({ message: 'ID vai trò không hợp lệ.' });
+    }
+    const existing = await queryOne('SELECT * FROM roles WHERE id = ?', [roleId]);
     if (!existing) {
       return res.status(404).json({ message: 'Không tìm thấy vai trò.' });
     }

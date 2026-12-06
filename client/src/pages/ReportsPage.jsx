@@ -1,17 +1,29 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download, Printer } from 'lucide-react';
+import { Download, Eye, Printer } from 'lucide-react';
 import { apiRequest, downloadCsv } from '../api/client.js';
+import { ForeignerStayDurationChart } from '../components/Charts.jsx';
+import Modal from '../components/Modal.jsx';
 import UnitEmblem from '../components/UnitEmblem.jsx';
 import { SUBJECT_TYPES } from '../utils/constants.js';
-import { formatDateTime, getEditableAreas, hasPerm } from '../utils/format.js';
+import {
+  formatDate,
+  formatDateTime,
+  getEditableAreas,
+  getValidityBadgeClass,
+  hasPerm,
+} from '../utils/format.js';
 
-export default function ReportsPage({ user, areas = [], syncVersion }) {
+export default function ReportsPage({ user, areas = [], syncVersion, onOpenResident }) {
   const [areaFilter, setAreaFilter] = useState('ALL');
   const [subjectFilter, setSubjectFilter] = useState('ALL');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
+
+  const [drilldownGroup, setDrilldownGroup] = useState(null);
+  const [drilldownItems, setDrilldownItems] = useState([]);
+  const [drilldownLoading, setDrilldownLoading] = useState(false);
 
   const accessibleAreas = getEditableAreas(user, areas);
 
@@ -46,6 +58,63 @@ export default function ReportsPage({ user, areas = [], syncVersion }) {
       setError(err.message);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleExportStayDurationSummary = async () => {
+    setExporting(true);
+    try {
+      await downloadCsv(
+        '/reports/export',
+        { area_id: areaFilter, subject_type: subjectFilter, type: 'stay_duration' },
+        'thong-ke-6-moc-cu-tru-nnn.csv'
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const openStayDurationDrilldown = async (grp) => {
+    setDrilldownGroup(grp);
+    setDrilldownLoading(true);
+    setDrilldownItems([]);
+    try {
+      const res = await apiRequest('/residents', {
+        params: {
+          subject_type: 'foreigner',
+          stay_duration_group: grp.key,
+          area_id: areaFilter,
+          exclude_departed: '1',
+          sortBy: 'stay_duration_days',
+          sortDir: 'desc',
+          limit: 100,
+        },
+      });
+      setDrilldownItems(res.items || []);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDrilldownLoading(false);
+    }
+  };
+
+  const handleExportDrilldownList = async () => {
+    if (!drilldownGroup) return;
+    try {
+      await downloadCsv(
+        '/residents/export',
+        {
+          subject_type: 'foreigner',
+          stay_duration_group: drilldownGroup.key,
+          area_id: areaFilter,
+          exclude_departed: '1',
+        },
+        `danh-sach-nnn-${drilldownGroup.key}.csv`
+      );
+    } catch (err) {
+      setError(err.message);
     }
   };
 
@@ -428,6 +497,89 @@ export default function ReportsPage({ user, areas = [], syncVersion }) {
 
           <div className="card">
             <div className="card-header">
+              <h2 className="card-title">
+                3d. Thống kê Người nước ngoài theo 06 Mốc thời hạn cư trú (bấm từng mốc để xem chi tiết)
+              </h2>
+              {hasPerm(user, 'export') ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm no-print"
+                  onClick={handleExportStayDurationSummary}
+                  disabled={exporting}
+                >
+                  <Download size={14} /> Xuất CSV 6 mốc
+                </button>
+              ) : null}
+            </div>
+            <div className="card-body">
+              <div className="charts-grid" style={{ marginBottom: 0 }}>
+                <div className="chart-col-6">
+                  <ForeignerStayDurationChart
+                    data={data.byForeignerStayDuration || []}
+                    onSelectGroup={openStayDurationDrilldown}
+                  />
+                </div>
+                <div className="chart-col-6">
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Mốc thời hạn cư trú</th>
+                          <th>Số NNN</th>
+                          <th>Tỷ lệ</th>
+                          <th>Còn hạn</th>
+                          <th>Sắp hết</th>
+                          <th>Quá hạn</th>
+                          <th className="no-print">Chi tiết</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(data.byForeignerStayDuration || []).map((row) => (
+                          <tr
+                            key={row.key}
+                            className="clickable-row"
+                            onClick={() => openStayDurationDrilldown(row)}
+                          >
+                            <td style={{ fontWeight: 700, color: '#1B5E20' }}>{row.label}</td>
+                            <td style={{ fontWeight: 700 }}>{row.count}</td>
+                            <td>{row.percentage}%</td>
+                            <td>
+                              <span className="badge badge-valid">{row.valid}</span>
+                            </td>
+                            <td>
+                              <span className={row.expiring > 0 ? 'badge badge-warning' : 'badge badge-neutral'}>
+                                {row.expiring}
+                              </span>
+                            </td>
+                            <td>
+                              <span className={row.expired > 0 ? 'badge badge-danger' : 'badge badge-neutral'}>
+                                {row.expired}
+                              </span>
+                            </td>
+                            <td className="no-print">
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openStayDurationDrilldown(row);
+                                }}
+                              >
+                                <Eye size={13} /> Xem
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-header">
               <h2 className="card-title">4. Phân tích theo Loại hình cư trú &amp; Tình trạng hạn giấy tờ</h2>
             </div>
             <div className="table-wrap">
@@ -525,6 +677,100 @@ export default function ReportsPage({ user, areas = [], syncVersion }) {
           </div>
         </div>
       )}
+      {drilldownGroup ? (
+        <Modal
+          title={`Danh sách Người nước ngoài — ${drilldownGroup.label}`}
+          onClose={() => setDrilldownGroup(null)}
+          maxWidth={900}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => window.print()}>
+                <Printer size={15} /> In báo cáo
+              </button>
+              {hasPerm(user, 'export') ? (
+                <button type="button" className="btn btn-primary" onClick={handleExportDrilldownList}>
+                  <Download size={15} /> Xuất CSV danh sách mốc này
+                </button>
+              ) : null}
+              <button type="button" className="btn btn-secondary" onClick={() => setDrilldownGroup(null)}>
+                Đóng
+              </button>
+            </>
+          }
+        >
+          <div style={{ marginBottom: 12, fontSize: 13, color: '#415545' }}>
+            Phạm vi: <strong>{selectedAreaName}</strong> • Tìm thấy{' '}
+            <strong>{drilldownItems.length}</strong> hồ sơ Người nước ngoài đang quản lý thuộc nhóm{' '}
+            <strong>{drilldownGroup.label}</strong>.
+          </div>
+
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Họ và tên</th>
+                  <th>Quốc tịch / Hộ chiếu</th>
+                  <th>Địa bàn / Cơ sở</th>
+                  <th>Ngày đến → Hết hạn</th>
+                  <th>Số ngày cư trú</th>
+                  <th>Tình trạng hạn</th>
+                </tr>
+              </thead>
+              <tbody>
+                {drilldownLoading ? (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                      Đang tải danh sách chi tiết...
+                    </td>
+                  </tr>
+                ) : drilldownItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                      Không có hồ sơ Người nước ngoài nào thuộc mốc thời hạn này.
+                    </td>
+                  </tr>
+                ) : (
+                  drilldownItems.map((r) => (
+                    <tr
+                      key={r.id}
+                      className="clickable-row"
+                      onClick={() => {
+                        setDrilldownGroup(null);
+                        if (onOpenResident) onOpenResident(r.id);
+                      }}
+                    >
+                      <td style={{ fontWeight: 700, color: '#1B5E20' }}>{r.full_name}</td>
+                      <td>
+                        <div>{r.nationality}</div>
+                        <div style={{ fontSize: 11.5, color: '#647868' }}>{r.id_number}</div>
+                      </td>
+                      <td>
+                        <div>{r.area}</div>
+                        <div style={{ fontSize: 11.5, color: '#647868' }}>
+                          {r.household_name || r.address}
+                        </div>
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                        {formatDate(r.registration_date)} →{' '}
+                        {r.expiry_date ? formatDate(r.expiry_date) : 'Hiện tại'}
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 700, color: '#1B5E20' }}>
+                          {r.stay_duration_days} ngày
+                        </div>
+                        <div style={{ fontSize: 11, color: '#546858' }}>{r.stay_duration_ymd_label}</div>
+                      </td>
+                      <td>
+                        <span className={getValidityBadgeClass(r.validity_status)}>{r.validity_label}</span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Modal>
+      ) : null}
     </div>
   );
 }

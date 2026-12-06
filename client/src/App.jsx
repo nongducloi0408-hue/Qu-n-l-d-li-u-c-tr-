@@ -27,6 +27,7 @@ const DEFAULT_RESIDENT_FILTERS = {
   residence_status: 'ALL',
   area_id: 'ALL',
   validity_status: 'ALL',
+  stay_duration_group: 'ALL',
   has_children: 'ALL',
   child_nationality: '',
   sortBy: 'created_at',
@@ -80,7 +81,7 @@ export default function App() {
 
   const loadPendingCount = useCallback(async () => {
     if (!user || user.status !== 'active') return;
-    if (!user.isAdmin && !hasPerm(user, 'manage_users')) return;
+    if (!user.isAdmin) return;
     try {
       const res = await apiRequest('/admin/users');
       setPendingUsersCount(res.pendingCount || 0);
@@ -152,8 +153,7 @@ export default function App() {
     return <PendingPage />;
   }
 
-  const canAdmin =
-    user.isAdmin || hasPerm(user, 'manage_users') || hasPerm(user, 'manage_areas');
+  const canAdmin = Boolean(user.isAdmin || hasPerm(user, 'manage_areas'));
 
   return (
     <div className="app-shell">
@@ -251,7 +251,12 @@ export default function App() {
           ) : null}
 
           {activeTab === 'reports' ? (
-            <ReportsPage user={user} areas={areas} syncVersion={syncVersion} />
+            <ReportsPage
+              user={user}
+              areas={areas}
+              syncVersion={syncVersion}
+              onOpenResident={(id) => setOpenResidentId(id)}
+            />
           ) : null}
 
           {activeTab === 'admin' && canAdmin ? (

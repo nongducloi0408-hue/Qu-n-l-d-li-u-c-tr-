@@ -486,12 +486,39 @@ export default function ResidentDrawer({
                   <div>
                     <div className="detail-item-label">Ngày đến / Hạn tạm trú</div>
                     <div className="detail-item-val">
-                      {formatDate(resident.registration_date)} → {formatDate(resident.expiry_date)}
+                      {formatDate(resident.registration_date)} →{' '}
+                      {resident.expiry_date ? formatDate(resident.expiry_date) : 'Đang cư trú'}
                     </div>
                   </div>
                   <div>
                     <div className="detail-item-label">Trạng thái khai báo</div>
                     <div className="detail-item-val">{resident.declaration_status || 'Đã khai báo'}</div>
+                  </div>
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <div className="detail-item-label">Thời gian cư trú &amp; Phân nhóm thời hạn</div>
+                    <div
+                      className="detail-item-val"
+                      style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 4 }}
+                    >
+                      {resident.stay_duration_days !== null && resident.stay_duration_days !== undefined ? (
+                        <>
+                          <span style={{ color: '#1B5E20', fontWeight: 700, fontSize: 14.5 }}>
+                            {resident.stay_duration_days} ngày
+                          </span>
+                          <span>({resident.stay_duration_ymd_label})</span>
+                          {resident.stay_duration_group_label ? (
+                            <span className="badge badge-warning">{resident.stay_duration_group_label}</span>
+                          ) : null}
+                          {resident.stay_duration_elapsed_days !== null && !resident.stay_duration_used_today ? (
+                            <span style={{ fontSize: 12, color: '#546858', fontWeight: 500 }}>
+                              • Đã lưu trú đến hôm nay: {resident.stay_duration_elapsed_days} ngày
+                            </span>
+                          ) : null}
+                        </>
+                      ) : (
+                        'Chưa đủ dữ liệu ngày'
+                      )}
+                    </div>
                   </div>
                   {resident.notes ? (
                     <div style={{ gridColumn: '1 / -1' }}>

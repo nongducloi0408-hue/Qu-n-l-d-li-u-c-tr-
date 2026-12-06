@@ -4,7 +4,7 @@ import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
 import { buildAreaFilter, requirePermission } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { buildCsv, enrichResident, FOREIGNER_CATEGORIES } from '../utils/status.js';
+import { buildCsv, enrichResident, FOREIGNER_CATEGORIES, FOREIGNER_STAY_GROUPS } from '../utils/status.js';
 
 const router = express.Router();
 
@@ -113,8 +113,9 @@ async function buildReportData(user, query) {
   });
 
   // 4. Thống kê Người nước ngoài theo 04 Diện & GPLĐ
+  const activeForeigners = activeResidents.filter((x) => x.subject_type === 'foreigner');
   const byForeignerCategory = FOREIGNER_CATEGORIES.map((cat) => {
-    const list = activeResidents.filter((x) => x.subject_type === 'foreigner' && x.foreigner_category === cat.code);
+    const list = activeForeigners.filter((x) => x.foreigner_category === cat.code);
     return {
       code: cat.code,
       title: cat.title,
@@ -122,6 +123,25 @@ async function buildReportData(user, query) {
       has_wp: list.filter((x) => x.work_permit_status === 'Có giấy phép lao động').length,
       no_wp: list.filter((x) => x.work_permit_status === 'Không có giấy phép lao động').length,
       exempt_wp: list.filter((x) => x.work_permit_status === 'Miễn giấy phép lao động').length,
+      expiring: list.filter((x) => x.validity_status === 'expiring').length,
+      expired: list.filter((x) => x.validity_status === 'expired').length,
+    };
+  });
+
+  // 4b. Thống kê Người nước ngoài theo 06 Mốc thời hạn cư trú
+  const byForeignerStayDuration = FOREIGNER_STAY_GROUPS.map((grp) => {
+    const list = activeForeigners.filter((x) => x.stay_duration_group === grp.key);
+    return {
+      key: grp.key,
+      label: grp.label,
+      shortLabel: grp.shortLabel,
+      rangeLabel: grp.rangeLabel,
+      color: grp.color,
+      count: list.length,
+      percentage: activeForeigners.length
+        ? Math.round((list.length / activeForeigners.length) * 1000) / 10
+        : 0,
+      valid: list.filter((x) => x.validity_status === 'valid' || x.validity_status === 'no_expiry').length,
       expiring: list.filter((x) => x.validity_status === 'expiring').length,
       expired: list.filter((x) => x.validity_status === 'expired').length,
     };
@@ -258,6 +278,7 @@ async function buildReportData(user, query) {
     bySubjectType,
     byTypeAndValidity,
     byForeignerCategory,
+    byForeignerStayDuration,
     byNationality,
     byChildNationality,
     byAgeAndGender,
@@ -279,6 +300,33 @@ router.get(
   requirePermission('export'),
   asyncHandler(async (req, res) => {
     const data = await buildReportData(req.user, req.query);
+    const exportType = req.query.type || 'area';
+
+    if (exportType === 'stay_duration') {
+      const csv = buildCsv(
+        [
+          { key: 'label', label: 'Mốc thời hạn cư trú (NNN)' },
+          { key: 'count', label: 'Số lượng Người nước ngoài' },
+          { key: 'percentage', label: 'Tỷ lệ (%)', accessor: (r) => `${r.percentage}%` },
+          { key: 'valid', label: 'Còn hạn' },
+          { key: 'expiring', label: 'Sắp hết hạn (30 ngày)' },
+          { key: 'expired', label: 'Đã quá hạn' },
+        ],
+        data.byForeignerStayDuration
+      );
+
+      await logAudit({
+        user: req.user,
+        action: 'EXPORT',
+        entityType: 'report',
+        entityLabel: 'Xuất CSV Thống kê Người nước ngoài theo 6 mốc thời hạn cư trú',
+      });
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="thong-ke-thoi-han-cu-tru-nnn.csv"');
+      return res.send(csv);
+    }
+
     const csv = buildCsv(
       [
         { key: 'area', label: 'Khu vực địa bàn' },

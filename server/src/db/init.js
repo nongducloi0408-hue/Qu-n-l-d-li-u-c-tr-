@@ -27,8 +27,9 @@ export async function seedDatabase({ reset = false } = {}) {
   }
   await createSchema();
 
-  const existingAdmin = await queryOne('SELECT id FROM users WHERE username = ?', ['admin']);
-  if (existingAdmin && !reset) {
+  const existingUser = await queryOne('SELECT id FROM users LIMIT 1');
+  const existingArea = await queryOne('SELECT id FROM areas LIMIT 1');
+  if ((existingUser || existingArea) && !reset) {
     return;
   }
 

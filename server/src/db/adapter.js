@@ -1,7 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import Database from 'better-sqlite3';
 import pg from 'pg';
 import { config } from '../config.js';
 
@@ -30,15 +29,50 @@ function ensureDbDirectory(filePath) {
   }
 }
 
-function getSqliteDb() {
+async function getSqliteDb() {
   if (sqliteDb) return sqliteDb;
   ensureDbDirectory(config.dbPath);
-  const db = new Database(config.dbPath);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.pragma('busy_timeout = 5000');
-  sqliteDb = db;
-  return sqliteDb;
+
+  try {
+    const mod = await import('better-sqlite3');
+    const BetterSqlite3 = mod.default;
+    const db = new BetterSqlite3(config.dbPath);
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    db.pragma('busy_timeout = 5000');
+    sqliteDb = db;
+    return sqliteDb;
+  } catch (err) {
+    if (err?.code === 'ERR_DLOPEN_FAILED' || /NODE_MODULE_VERSION|bindings/i.test(String(err?.message))) {
+      const { DatabaseSync } = await import('node:sqlite');
+      const syncDb = new DatabaseSync(config.dbPath);
+      syncDb.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      const toArgs = (p) => {
+        const arr = Array.isArray(p) ? p : p !== undefined ? [p] : [];
+        return arr.map((v) => (typeof v === 'boolean' ? (v ? 1 : 0) : v === undefined ? null : v));
+      };
+      sqliteDb = {
+        exec: (sql) => syncDb.exec(sql),
+        close: () => syncDb.close(),
+        prepare: (sql) => {
+          const stmt = syncDb.prepare(sql);
+          return {
+            all: (p = []) => stmt.all(...toArgs(p)).map((r) => ({ ...r })),
+            get: (p = []) => {
+              const row = stmt.get(...toArgs(p));
+              return row ? { ...row } : undefined;
+            },
+            run: (p = []) => {
+              const r = stmt.run(...toArgs(p));
+              return { changes: Number(r.changes || 0), lastInsertRowid: Number(r.lastInsertRowid || 0) };
+            },
+          };
+        },
+      };
+      return sqliteDb;
+    }
+    throw err;
+  }
 }
 
 function getPgPool() {
@@ -89,7 +123,7 @@ export async function queryAll(sql, params = []) {
     const res = await client.query(convertPlaceholdersToPg(sql), params);
     return res.rows;
   }
-  const db = getSqliteDb();
+  const db = await getSqliteDb();
   return db.prepare(sql).all(params);
 }
 
@@ -98,7 +132,7 @@ export async function queryOne(sql, params = []) {
     const rows = await queryAll(sql, params);
     return rows[0] || undefined;
   }
-  const db = getSqliteDb();
+  const db = await getSqliteDb();
   return db.prepare(sql).get(params);
 }
 
@@ -116,7 +150,7 @@ export async function execute(sql, params = []) {
       lastInsertRowid: isInsert && res.rows[0]?.id ? Number(res.rows[0].id) : null,
     };
   }
-  const db = getSqliteDb();
+  const db = await getSqliteDb();
   const result = db.prepare(sql).run(params);
   return {
     changes: result.changes,
@@ -130,7 +164,7 @@ export async function execScript(sql) {
     await client.query(sql);
     return;
   }
-  const db = getSqliteDb();
+  const db = await getSqliteDb();
   db.exec(sql);
 }
 
@@ -156,7 +190,7 @@ export async function runTransaction(fn) {
 
   // Tuần tự hóa transaction trên SQLite để hỗ trợ hàm async an toàn khi nhiều người ghi đồng thời
   const run = async () => {
-    const db = getSqliteDb();
+    const db = await getSqliteDb();
     db.exec('BEGIN IMMEDIATE');
     try {
       const result = await fn();

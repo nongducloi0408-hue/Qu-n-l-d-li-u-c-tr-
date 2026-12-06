@@ -1,16 +1,36 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiRequest, getStoredToken, setStoredToken } from '../api/client.js';
+import {
+  apiRequest,
+  getStoredToken,
+  setAuthFailureHandler,
+  setStoredToken,
+} from '../api/client.js';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [authNotice, setAuthNotice] = useState('');
 
-  const logout = useCallback(() => {
+  const logout = useCallback((notice = '') => {
     setStoredToken('');
     setUser(null);
+    if (typeof notice === 'string' && notice.trim()) {
+      setAuthNotice(notice.trim());
+    }
   }, []);
+
+  const clearAuthNotice = useCallback(() => {
+    setAuthNotice('');
+  }, []);
+
+  useEffect(() => {
+    setAuthFailureHandler((message) => {
+      logout(message || 'Phiên đăng nhập không hợp lệ hoặc tài khoản đã bị thay đổi trạng thái.');
+    });
+    return () => setAuthFailureHandler(null);
+  }, [logout]);
 
   const refreshMe = useCallback(async () => {
     const token = getStoredToken();
@@ -20,11 +40,13 @@ export function AuthProvider({ children }) {
       return null;
     }
     try {
-      const data = await apiRequest('/auth/me', { onUnauthorized: logout });
+      const data = await apiRequest('/auth/me', {
+        onUnauthorized: (msg) => logout(msg),
+      });
       setUser(data.user);
       return data.user;
-    } catch {
-      logout();
+    } catch (err) {
+      logout(err?.message || '');
       return null;
     } finally {
       setLoading(false);
@@ -41,6 +63,7 @@ export function AuthProvider({ children }) {
       body: { identifier, password },
     });
     setStoredToken(data.token);
+    setAuthNotice('');
     setUser(data.user);
     return data.user;
   }, []);
@@ -51,12 +74,15 @@ export function AuthProvider({ children }) {
       body: payload,
     });
     setStoredToken(data.token);
+    setAuthNotice('');
     setUser(data.user);
     return data;
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, refreshMe }}>
+    <AuthContext.Provider
+      value={{ user, loading, authNotice, clearAuthNotice, login, register, logout, refreshMe }}
+    >
       {children}
     </AuthContext.Provider>
   );

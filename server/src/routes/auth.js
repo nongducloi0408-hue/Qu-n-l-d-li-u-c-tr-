@@ -1,15 +1,39 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import rateLimit from 'express-rate-limit';
 import { config } from '../config.js';
 import { execute, queryAll, queryOne } from '../db/adapter.js';
 import { authenticateToken, loadUserWithRole } from '../middleware/auth.js';
 import { ALL_PERMISSIONS } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { validateStrongPassword } from '../utils/security.js';
 import { getNowTimestamp } from '../utils/status.js';
 
 const router = express.Router();
+
+const loginRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 8,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message:
+      'Quá nhiều lần đăng nhập không thành công (tối đa 8 lần / 15 phút). Vui lòng thử lại sau 15 phút.',
+  },
+});
+
+const registerRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 8,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    message: 'Quá nhiều yêu cầu đăng ký liên tiếp. Vui lòng thử lại sau 15 phút.',
+  },
+});
 
 function signToken(userId) {
   return jwt.sign({ userId }, config.jwtSecret, { expiresIn: config.jwtExpiresIn });
@@ -17,6 +41,7 @@ function signToken(userId) {
 
 router.post(
   '/register',
+  registerRateLimiter,
   asyncHandler(async (req, res) => {
     const { username, email, full_name, phone = '', password, note = '' } = req.body || {};
 
@@ -37,8 +62,10 @@ router.post(
     if (!cleanName) {
       return res.status(400).json({ message: 'Vui lòng nhập họ và tên.' });
     }
-    if (!password || String(password).length < 6) {
-      return res.status(400).json({ message: 'Mật khẩu phải có ít nhất 6 ký tự.' });
+
+    const pwdCheck = validateStrongPassword(password);
+    if (!pwdCheck.valid) {
+      return res.status(400).json({ message: pwdCheck.message });
     }
 
     const existing = await queryOne(
@@ -84,6 +111,7 @@ router.post(
 
 router.post(
   '/login',
+  loginRateLimiter,
   asyncHandler(async (req, res) => {
     const { identifier, password } = req.body || {};
     const cleanId = String(identifier || '').trim().toLowerCase();

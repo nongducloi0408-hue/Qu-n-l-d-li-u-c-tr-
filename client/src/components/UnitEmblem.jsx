@@ -18,7 +18,7 @@ export default function UnitEmblem({ size = 42, className = '', style = {} }) {
       {!imgError ? (
         <img
           src="/logo-cong-an.jpg"
-          alt="Công an hiệu — Công an phường Quyết Thắng"
+          alt="Công an hiệu — Công an tỉnh Thái Nguyên - Công an phường Quyết Thắng"
           className="unit-emblem-img"
           onError={() => setImgError(true)}
         />

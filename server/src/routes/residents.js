@@ -29,6 +29,8 @@ async function queryFilteredResidents(user, query) {
     residence_status = '',
     area_id = '',
     validity_status = '',
+    stay_duration_group = '',
+    exclude_departed = '',
     household_id = '',
     has_children = 'ALL',
     child_nationality = '',
@@ -100,6 +102,16 @@ async function queryFilteredResidents(user, query) {
     }
   }
 
+  if (exclude_departed === '1' || exclude_departed === 'true') {
+    items = items.filter((r) => r.residence_status !== 'Đã chuyển đi');
+  }
+
+  if (stay_duration_group && stay_duration_group !== 'ALL') {
+    items = items.filter(
+      (r) => r.subject_type === 'foreigner' && r.stay_duration_group === stay_duration_group
+    );
+  }
+
   const cleanChildNat = String(child_nationality || '').trim();
   if (cleanChildNat && cleanChildNat !== 'ALL') {
     const natLower = cleanChildNat.toLowerCase();
@@ -122,6 +134,9 @@ async function queryFilteredResidents(user, query) {
     } else if (sortBy === 'days_remaining') {
       va = va ?? 999999;
       vb = vb ?? 999999;
+    } else if (sortBy === 'stay_duration_days') {
+      va = va ?? -1;
+      vb = vb ?? -1;
     }
 
     if (va === null || va === undefined) va = '';
@@ -200,6 +215,22 @@ router.get(
         { key: 'residence_status', label: 'Trạng thái cư trú' },
         { key: 'registration_date', label: 'Ngày đăng ký / Ngày đến', accessor: (r) => formatDateVi(r.registration_date) },
         { key: 'expiry_date', label: 'Ngày hết hạn cư trú', accessor: (r) => formatDateVi(r.expiry_date) },
+        {
+          key: 'stay_duration_days',
+          label: 'Số ngày cư trú (NNN)',
+          accessor: (r) =>
+            r.subject_type === 'foreigner' && r.stay_duration_days !== null ? r.stay_duration_days : '',
+        },
+        {
+          key: 'stay_duration_ymd_label',
+          label: 'Thời gian cư trú quy đổi (Năm - Tháng - Ngày)',
+          accessor: (r) => (r.subject_type === 'foreigner' ? r.stay_duration_ymd_label || '' : ''),
+        },
+        {
+          key: 'stay_duration_group_label',
+          label: 'Mốc thời hạn cư trú (6 nhóm)',
+          accessor: (r) => (r.subject_type === 'foreigner' ? r.stay_duration_group_label || '' : ''),
+        },
         { key: 'validity_label', label: 'Tình trạng hạn' },
         {
           key: 'has_children',

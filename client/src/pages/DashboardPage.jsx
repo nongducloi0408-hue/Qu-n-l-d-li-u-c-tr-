@@ -13,6 +13,7 @@ import {
 import { apiRequest } from '../api/client.js';
 import {
   AreaBarChart,
+  ForeignerStayDurationChart,
   MonthlyTrendChart,
   ResidenceTypeDonut,
   SubjectTypeDonut,
@@ -55,7 +56,16 @@ export default function DashboardPage({
     return <div className="alert-box alert-error">{error}</div>;
   }
 
-  const { kpis, byResidenceType, bySubjectType, byForeignerCategory = [], byArea, monthlyTrend, alerts } = data;
+  const {
+    kpis,
+    byResidenceType,
+    bySubjectType,
+    byForeignerCategory = [],
+    byForeignerStayDuration = [],
+    byArea,
+    monthlyTrend,
+    alerts,
+  } = data;
 
   const kpiCards = [
     {
@@ -253,6 +263,80 @@ export default function DashboardPage({
               </div>
             </button>
           ))}
+        </div>
+      </div>
+
+      <div className="card" style={{ marginBottom: 20 }}>
+        <div className="card-header">
+          <h2 className="card-title">
+            <Clock size={18} color="#1B5E20" />
+            Thống kê Người nước ngoài theo 06 Mốc thời hạn cư trú
+          </h2>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => onNavigateResidents({ subject_type: 'foreigner', area_id: quickArea })}
+          >
+            Xem danh sách NNN <ArrowRight size={14} />
+          </button>
+        </div>
+        <div className="card-body">
+          <div className="charts-grid" style={{ marginBottom: 0 }}>
+            <div className="chart-col-6">
+              <ForeignerStayDurationChart
+                data={byForeignerStayDuration}
+                onSelectGroup={(grp) =>
+                  onNavigateResidents({
+                    subject_type: 'foreigner',
+                    stay_duration_group: grp.key,
+                    area_id: quickArea,
+                  })
+                }
+              />
+            </div>
+            <div className="chart-col-6">
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Mốc thời hạn cư trú</th>
+                      <th>Số NNN</th>
+                      <th>Tỷ lệ</th>
+                      <th>Cảnh báo</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {byForeignerStayDuration.map((grp) => (
+                      <tr
+                        key={grp.key}
+                        className="clickable-row"
+                        onClick={() =>
+                          onNavigateResidents({
+                            subject_type: 'foreigner',
+                            stay_duration_group: grp.key,
+                            area_id: quickArea,
+                          })
+                        }
+                      >
+                        <td style={{ fontWeight: 600, color: '#1B5E20' }}>{grp.label}</td>
+                        <td style={{ fontWeight: 700 }}>{grp.count}</td>
+                        <td>{grp.percentage}%</td>
+                        <td>
+                          {grp.expired > 0 ? (
+                            <span className="badge badge-danger">{grp.expired} quá hạn</span>
+                          ) : grp.expiring > 0 ? (
+                            <span className="badge badge-warning">{grp.expiring} sắp hết</span>
+                          ) : (
+                            <span className="badge badge-neutral">0</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 

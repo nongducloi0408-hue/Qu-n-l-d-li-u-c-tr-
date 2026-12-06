@@ -3,7 +3,13 @@ import { Briefcase, Download, Edit3, Globe, Plus, RotateCcw, Trash2 } from 'luci
 import { apiRequest, downloadCsv } from '../api/client.js';
 import Modal from '../components/Modal.jsx';
 import DateInput from '../components/DateInput.jsx';
-import { DECLARATION_STATUSES, FOREIGNER_CATEGORIES, RESIDENCE_STATUSES, WORK_PERMIT_STATUSES } from '../utils/constants.js';
+import {
+  DECLARATION_STATUSES,
+  FOREIGNER_CATEGORIES,
+  FOREIGNER_STAY_GROUPS,
+  RESIDENCE_STATUSES,
+  WORK_PERMIT_STATUSES,
+} from '../utils/constants.js';
 import {
   formatDate,
   getEditableAreas,
@@ -28,6 +34,7 @@ export default function ForeignerCategoriesPage({
     work_permit_status: 'ALL',
     area_id: 'ALL',
     validity_status: 'ALL',
+    stay_duration_group: 'ALL',
     has_children: 'ALL',
     child_nationality: '',
     sortBy: 'created_at',
@@ -341,6 +348,22 @@ export default function ForeignerCategoriesPage({
         </div>
 
         <div className="filter-group">
+          <label className="filter-label">Thời hạn cư trú (6 mốc)</label>
+          <select
+            className="select"
+            value={filters.stay_duration_group || 'ALL'}
+            onChange={(e) => updateFilter({ stay_duration_group: e.target.value })}
+          >
+            <option value="ALL">Tất cả 6 mốc thời hạn</option>
+            {FOREIGNER_STAY_GROUPS.map((g) => (
+              <option key={g.key} value={g.key}>
+                {g.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="filter-group">
           <label className="filter-label">Trẻ em ở cùng</label>
           <select
             className="select"
@@ -376,6 +399,7 @@ export default function ForeignerCategoriesPage({
                 work_permit_status: 'ALL',
                 area_id: 'ALL',
                 validity_status: 'ALL',
+                stay_duration_group: 'ALL',
                 has_children: 'ALL',
                 child_nationality: '',
                 sortBy: 'created_at',
@@ -437,6 +461,7 @@ export default function ForeignerCategoriesPage({
                 <th>GPLĐ</th>
                 <th>Địa bàn / Bảo lãnh</th>
                 <th>Trẻ em ở cùng</th>
+                <th>Số ngày cư trú</th>
                 <th>Mốc hạn</th>
                 <th>Trạng thái</th>
               </tr>
@@ -444,13 +469,13 @@ export default function ForeignerCategoriesPage({
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 10 : 9} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 11 : 10} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
                     Đang tải danh sách phân loại 04 diện...
                   </td>
                 </tr>
               ) : data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 10 : 9} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 11 : 10} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
                     Chưa có hồ sơ người nước ngoài thuộc diện đang lọc.
                   </td>
                 </tr>
@@ -532,6 +557,18 @@ export default function ForeignerCategoriesPage({
                         </div>
                       ) : (
                         <span className="badge badge-neutral">Không</span>
+                      )}
+                    </td>
+                    <td>
+                      {r.stay_duration_days !== null && r.stay_duration_days !== undefined ? (
+                        <div>
+                          <div style={{ fontWeight: 700, color: '#1B5E20' }}>{r.stay_duration_days} ngày</div>
+                          <div style={{ fontSize: 11, color: '#546858' }}>
+                            {r.stay_duration_ymd_short || r.stay_duration_ymd_label}
+                          </div>
+                        </div>
+                      ) : (
+                        '—'
                       )}
                     </td>
                     <td>

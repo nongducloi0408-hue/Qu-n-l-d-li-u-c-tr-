@@ -20,8 +20,8 @@ import { PERMISSION_LABELS } from '../utils/constants.js';
 import { formatDateTime, hasPerm } from '../utils/format.js';
 
 export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasChanged }) {
-  const canUsers = user?.isAdmin || hasPerm(user, 'manage_users');
-  const canAreas = user?.isAdmin || hasPerm(user, 'manage_areas') || canUsers;
+  const canUsers = Boolean(user?.isAdmin);
+  const canAreas = Boolean(user?.isAdmin || hasPerm(user, 'manage_areas'));
 
   const [subTab, setSubTab] = useState(canUsers ? 'users' : 'areas'); // users | roles | areas | audit
   const [users, setUsers] = useState([]);
@@ -36,13 +36,24 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
   // Modal edit user
   const [editingUser, setEditingUser] = useState(null);
   const [userForm, setUserForm] = useState({
+    full_name: '',
+    phone: '',
+    username: '',
+    email: '',
+    note: '',
     status: 'active',
     role_id: '',
+    new_password: '',
     useCustomPermissions: false,
     permissions: ['view'],
     useAllAreas: true,
     areas: [],
   });
+  const [userSaving, setUserSaving] = useState(false);
+
+  // Modal confirm delete user
+  const [deletingUser, setDeletingUser] = useState(null);
+  const [deletingSaving, setDeletingSaving] = useState(false);
 
   // Modal create/edit role
   const [roleModal, setRoleModal] = useState(null);
@@ -140,8 +151,14 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
     setModalError('');
     setEditingUser(target);
     setUserForm({
+      full_name: target.full_name || '',
+      phone: target.phone || '',
+      username: target.username || '',
+      email: target.email || '',
+      note: target.note || '',
       status: target.status === 'pending' ? 'active' : target.status,
       role_id: target.role_id || roles.find((r) => !r.is_admin)?.id || '',
+      new_password: '',
       useCustomPermissions: hasCustomPerms,
       permissions: hasCustomPerms ? [...target.allowed_permissions] : [...(target.role_permissions || ['view'])],
       useAllAreas: isAll,
@@ -161,8 +178,18 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
   const handleSaveUser = async (e) => {
     e.preventDefault();
     setModalError('');
+    if (userForm.new_password && userForm.new_password.trim() !== '') {
+      const pwd = userForm.new_password;
+      if (pwd.length < 8 || !/[A-Z]/.test(pwd) || !/[a-z]/.test(pwd) || !/[0-9]/.test(pwd)) {
+        setModalError('Mật khẩu mới phải có tối thiểu 8 ký tự gồm chữ hoa, chữ thường và số.');
+        return;
+      }
+    }
+    setUserSaving(true);
     try {
-      const allowed_areas = userForm.useAllAreas
+      const selectedRole = roles.find((r) => String(r.id) === String(userForm.role_id));
+      const isSelectedAdmin = Boolean(selectedRole?.is_admin);
+      const allowed_areas = isSelectedAdmin || userForm.useAllAreas
         ? ['ALL']
         : userForm.areas.length > 0
         ? userForm.areas
@@ -170,19 +197,57 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
         ? [areas[0].id]
         : ['ALL'];
 
+      const body = {
+        full_name: userForm.full_name,
+        phone: userForm.phone,
+        username: userForm.username,
+        email: userForm.email,
+        note: userForm.note,
+        status: userForm.status,
+        role_id: userForm.role_id ? Number(userForm.role_id) : null,
+        allowed_areas,
+        allowed_permissions: isSelectedAdmin
+          ? null
+          : userForm.useCustomPermissions
+          ? userForm.permissions
+          : null,
+      };
+      if (userForm.new_password && userForm.new_password.trim() !== '') {
+        body.new_password = userForm.new_password;
+      }
+
       await apiRequest(`/admin/users/${editingUser.id}`, {
         method: 'PUT',
-        body: {
-          status: userForm.status,
-          role_id: userForm.role_id ? Number(userForm.role_id) : null,
-          allowed_areas,
-          allowed_permissions: userForm.useCustomPermissions ? userForm.permissions : null,
-        },
+        body,
       });
       setEditingUser(null);
       await loadAllAdminData();
     } catch (err) {
       setModalError(err.message);
+    } finally {
+      setUserSaving(false);
+    }
+  };
+
+  const openDeleteUser = (target) => {
+    setModalError('');
+    setDeletingUser(target);
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!deletingUser) return;
+    setModalError('');
+    setDeletingSaving(true);
+    try {
+      await apiRequest(`/admin/users/${deletingUser.id}`, {
+        method: 'DELETE',
+      });
+      setDeletingUser(null);
+      await loadAllAdminData();
+    } catch (err) {
+      setModalError(err.message);
+    } finally {
+      setDeletingSaving(false);
     }
   };
 
@@ -563,21 +628,22 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
                               type="button"
                               className={`btn btn-sm ${u.status === 'pending' ? 'btn-accent' : 'btn-secondary'}`}
                               onClick={() => openEditUser(u)}
+                              title="Chỉnh sửa thông tin, phân quyền và đặt lại mật khẩu"
                             >
                               {u.status === 'pending' ? (
                                 <>
-                                  <Check size={14} /> Duyệt &amp; Gán quyền
+                                  <Check size={14} /> Duyệt &amp; Sửa
                                 </>
                               ) : (
                                 <>
-                                  <UserCog size={14} /> Phân quyền
+                                  <Edit3 size={14} /> Sửa
                                 </>
                               )}
                             </button>
                             {u.id !== user.id && u.status !== 'pending' ? (
                               <button
                                 type="button"
-                                className={`btn btn-sm ${u.status === 'locked' ? 'btn-primary' : 'btn-danger'}`}
+                                className={`btn btn-sm ${u.status === 'locked' ? 'btn-primary' : 'btn-secondary'}`}
                                 onClick={() => quickToggleLock(u)}
                               >
                                 {u.status === 'locked' ? (
@@ -591,6 +657,19 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
                                 )}
                               </button>
                             ) : null}
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              disabled={u.id === user.id}
+                              title={
+                                u.id === user.id
+                                  ? 'Không thể tự xóa tài khoản đang đăng nhập'
+                                  : `Xóa tài khoản ${u.full_name}`
+                              }
+                              onClick={() => openDeleteUser(u)}
+                            >
+                              <Trash2 size={14} /> Xóa
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -951,16 +1030,16 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
 
       {editingUser ? (
         <Modal
-          title={`Phân quyền tài khoản: ${editingUser.full_name}`}
+          title={`Chỉnh sửa & Phân quyền tài khoản: ${editingUser.full_name}`}
           onClose={() => setEditingUser(null)}
-          maxWidth={700}
+          maxWidth={740}
           footer={
             <>
               <button type="button" className="btn btn-secondary" onClick={() => setEditingUser(null)}>
                 Hủy
               </button>
-              <button type="submit" form="edit-user-form" className="btn btn-primary">
-                Lưu phân quyền
+              <button type="submit" form="edit-user-form" className="btn btn-primary" disabled={userSaving}>
+                {userSaving ? 'Đang lưu...' : 'Lưu thay đổi'}
               </button>
             </>
           }
@@ -970,10 +1049,52 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
 
             <div className="form-grid">
               <div className="form-field">
+                <label className="form-label">Họ và tên *</label>
+                <input
+                  className="input"
+                  required
+                  value={userForm.full_name}
+                  onChange={(e) => setUserForm({ ...userForm, full_name: e.target.value })}
+                />
+              </div>
+
+              <div className="form-field">
+                <label className="form-label">Số điện thoại</label>
+                <input
+                  className="input"
+                  value={userForm.phone}
+                  onChange={(e) => setUserForm({ ...userForm, phone: e.target.value })}
+                  placeholder="09xxxxxxxx"
+                />
+              </div>
+
+              <div className="form-field">
+                <label className="form-label">Tên đăng nhập *</label>
+                <input
+                  className="input"
+                  required
+                  value={userForm.username}
+                  onChange={(e) => setUserForm({ ...userForm, username: e.target.value })}
+                />
+              </div>
+
+              <div className="form-field">
+                <label className="form-label">Email *</label>
+                <input
+                  type="email"
+                  className="input"
+                  required
+                  value={userForm.email}
+                  onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
+                />
+              </div>
+
+              <div className="form-field">
                 <label className="form-label">Trạng thái tài khoản</label>
                 <select
                   className="select"
                   value={userForm.status}
+                  disabled={editingUser.id === user.id}
                   onChange={(e) => setUserForm({ ...userForm, status: e.target.value })}
                 >
                   <option value="active">Đang hoạt động (Kích hoạt)</option>
@@ -988,6 +1109,7 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
                   className="select"
                   required
                   value={userForm.role_id}
+                  disabled={editingUser.id === user.id}
                   onChange={(e) => {
                     const nextRoleId = e.target.value;
                     const foundRole = roles.find((r) => String(r.id) === String(nextRoleId));
@@ -1009,98 +1131,181 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
                   ))}
                 </select>
               </div>
-            </div>
 
-            <div className="form-field">
-              <label className="form-label">Quyền thao tác chi tiết của thành viên</label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, cursor: 'pointer' }}>
+              <div className="form-field full">
+                <label className="form-label">
+                  Đặt lại mật khẩu mới (để trống nếu giữ nguyên mật khẩu hiện tại)
+                </label>
                 <input
-                  type="checkbox"
-                  checked={userForm.useCustomPermissions}
-                  onChange={(e) => setUserForm({ ...userForm, useCustomPermissions: e.target.checked })}
+                  type="password"
+                  className="input"
+                  autoComplete="new-password"
+                  value={userForm.new_password}
+                  onChange={(e) => setUserForm({ ...userForm, new_password: e.target.value })}
+                  placeholder="Tối thiểu 8 ký tự gồm chữ hoa, chữ thường và số"
                 />
-                <span>Tùy chỉnh quyền riêng cho thành viên này (thay vì dùng mặc định của vai trò)</span>
-              </label>
+              </div>
 
-              {userForm.useCustomPermissions ? (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  {Object.entries(PERMISSION_LABELS).map(([key, label]) => (
-                    <label
-                      key={key}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        padding: '8px 10px',
-                        border: '1px solid #d9e4d9',
-                        borderRadius: 8,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={userForm.permissions.includes(key)}
-                        disabled={key === 'view'}
-                        onChange={() => toggleUserPermission(key)}
-                      />
-                      <span>{label}</span>
-                    </label>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-
-            <div className="form-field">
-              <label className="form-label">Phạm vi khu vực địa bàn được phụ trách</label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, cursor: 'pointer' }}>
+              <div className="form-field full">
+                <label className="form-label">Ghi chú cán bộ</label>
                 <input
-                  type="checkbox"
-                  checked={userForm.useAllAreas}
-                  onChange={(e) => setUserForm({ ...userForm, useAllAreas: e.target.checked })}
+                  className="input"
+                  value={userForm.note}
+                  onChange={(e) => setUserForm({ ...userForm, note: e.target.value })}
+                  placeholder="Thông tin ghi chú đơn vị / địa bàn phụ trách..."
                 />
-                <span>Toàn địa bàn (Tất cả khu vực)</span>
-              </label>
-
-              {!userForm.useAllAreas ? (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  {areas.map((area) => {
-                    const checked = userForm.areas.includes(area.id);
-                    return (
-                      <label
-                        key={area.id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 8,
-                          padding: '8px 10px',
-                          border: '1px solid #d9e4d9',
-                          borderRadius: 8,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setUserForm((prev) => ({
-                              ...prev,
-                              areas: checked
-                                ? prev.areas.filter((id) => id !== area.id)
-                                : [...prev.areas, area.id],
-                            }))
-                          }
-                        />
-                        <span>
-                          {area.name}
-                          {!area.is_active ? ' (đang ẩn)' : ''}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              ) : null}
+              </div>
             </div>
+
+            {roles.find((r) => String(r.id) === String(userForm.role_id))?.is_admin ? (
+              <div className="alert-box alert-warning" style={{ marginBottom: 0 }}>
+                Tài khoản thuộc vai trò <strong>Quản trị viên (Admin)</strong> mặc định có toàn quyền hệ thống và phụ trách toàn bộ địa bàn.
+              </div>
+            ) : (
+              <>
+                <div className="form-field">
+                  <label className="form-label">Quyền thao tác chi tiết của thành viên</label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={userForm.useCustomPermissions}
+                      onChange={(e) => setUserForm({ ...userForm, useCustomPermissions: e.target.checked })}
+                    />
+                    <span>Tùy chỉnh quyền riêng cho thành viên này (thay vì dùng mặc định của vai trò)</span>
+                  </label>
+
+                  {userForm.useCustomPermissions ? (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      {Object.entries(PERMISSION_LABELS).map(([key, label]) => (
+                        <label
+                          key={key}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            padding: '8px 10px',
+                            border: '1px solid #d9e4d9',
+                            borderRadius: 8,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={userForm.permissions.includes(key)}
+                            disabled={key === 'view'}
+                            onChange={() => toggleUserPermission(key)}
+                          />
+                          <span>{label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="form-field">
+                  <label className="form-label">Phạm vi khu vực địa bàn được phụ trách</label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={userForm.useAllAreas}
+                      onChange={(e) => setUserForm({ ...userForm, useAllAreas: e.target.checked })}
+                    />
+                    <span>Toàn địa bàn (Tất cả khu vực)</span>
+                  </label>
+
+                  {!userForm.useAllAreas ? (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      {areas.map((area) => {
+                        const checked = userForm.areas.includes(area.id);
+                        return (
+                          <label
+                            key={area.id}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              padding: '8px 10px',
+                              border: '1px solid #d9e4d9',
+                              borderRadius: 8,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setUserForm((prev) => ({
+                                  ...prev,
+                                  areas: checked
+                                    ? prev.areas.filter((id) => id !== area.id)
+                                    : [...prev.areas, area.id],
+                                }))
+                              }
+                            />
+                            <span>
+                              {area.name}
+                              {!area.is_active ? ' (đang ẩn)' : ''}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              </>
+            )}
           </form>
+        </Modal>
+      ) : null}
+
+      {deletingUser ? (
+        <Modal
+          title="Xác nhận xóa tài khoản"
+          onClose={() => setDeletingUser(null)}
+          maxWidth={500}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setDeletingUser(null)}>
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={handleConfirmDeleteUser}
+                disabled={deletingSaving}
+              >
+                <Trash2 size={15} /> {deletingSaving ? 'Đang xóa...' : 'Xác nhận xóa tài khoản'}
+              </button>
+            </>
+          }
+        >
+          {modalError ? <div className="alert-box alert-error">{modalError}</div> : null}
+          <p style={{ marginTop: 0 }}>
+            Bạn có chắc chắn muốn xóa vĩnh viễn tài khoản sau khỏi hệ thống?
+          </p>
+          <div
+            style={{
+              background: '#f6f9f6',
+              border: '1px solid #d9e4d9',
+              borderRadius: 8,
+              padding: 12,
+              fontSize: 13,
+              marginBottom: 12,
+            }}
+          >
+            <div>
+              <strong>Họ và tên:</strong> {deletingUser.full_name}
+            </div>
+            <div>
+              <strong>Tên đăng nhập:</strong> @{deletingUser.username} ({deletingUser.email})
+            </div>
+            <div>
+              <strong>Vai trò:</strong> {deletingUser.role_name || 'Chưa gán vai trò'}
+            </div>
+          </div>
+          <div className="alert-box alert-warning" style={{ marginBottom: 0 }}>
+            Lưu ý: Toàn bộ lịch sử tên người thao tác trong Nhật ký thao tác (Audit Log) và lịch sử biến động vẫn được giữ nguyên để phục vụ tra cứu.
+          </div>
         </Modal>
       ) : null}
 

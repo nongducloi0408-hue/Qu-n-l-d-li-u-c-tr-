@@ -6,6 +6,7 @@ import DateInput from '../components/DateInput.jsx';
 import {
   DECLARATION_STATUSES,
   FOREIGNER_CATEGORIES,
+  FOREIGNER_STAY_GROUPS,
   RESIDENCE_STATUSES,
   RESIDENCE_TYPES,
   WORK_PERMIT_STATUSES,
@@ -95,6 +96,7 @@ export default function ResidentsPage({
       residence_status: 'ALL',
       area_id: 'ALL',
       validity_status: 'ALL',
+      stay_duration_group: 'ALL',
       has_children: 'ALL',
       child_nationality: '',
       sortBy: 'created_at',
@@ -289,6 +291,22 @@ export default function ResidentsPage({
                 ))}
               </select>
             </div>
+
+            <div className="filter-group">
+              <label className="filter-label">Thời hạn cư trú (6 mốc NNN)</label>
+              <select
+                className="select"
+                value={filters.stay_duration_group || 'ALL'}
+                onChange={(e) => updateFilter({ stay_duration_group: e.target.value })}
+              >
+                <option value="ALL">Tất cả 6 mốc thời hạn</option>
+                {FOREIGNER_STAY_GROUPS.map((g) => (
+                  <option key={g.key} value={g.key}>
+                    {g.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </>
         ) : null}
 
@@ -443,6 +461,11 @@ export default function ResidentsPage({
                   Địa bàn / Cơ sở <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
                 </th>
                 <th>Trẻ em ở cùng</th>
+                {currentSubject !== 'vietnamese' ? (
+                  <th className="sortable" onClick={() => toggleSort('stay_duration_days')}>
+                    Số ngày cư trú (NNN) <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
+                  </th>
+                ) : null}
                 <th className="sortable" onClick={() => toggleSort('nearest_expiry_date')}>
                   Mốc hạn gần nhất <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
                 </th>
@@ -455,13 +478,23 @@ export default function ResidentsPage({
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 10 : 9} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
+                  <td
+                    colSpan={
+                      (showSelectCol ? 1 : 0) + (currentSubject !== 'vietnamese' ? 10 : 9)
+                    }
+                    style={{ textAlign: 'center', padding: 26, color: '#647868' }}
+                  >
                     Đang tải danh sách nhân khẩu...
                   </td>
                 </tr>
               ) : data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 10 : 9} style={{ textAlign: 'center', padding: 26, color: '#647868' }}>
+                  <td
+                    colSpan={
+                      (showSelectCol ? 1 : 0) + (currentSubject !== 'vietnamese' ? 10 : 9)
+                    }
+                    style={{ textAlign: 'center', padding: 26, color: '#647868' }}
+                  >
                     Không tìm thấy nhân khẩu phù hợp với điều kiện lọc.
                   </td>
                 </tr>
@@ -537,6 +570,32 @@ export default function ResidentsPage({
                           <span className="badge badge-neutral">Không</span>
                         )}
                       </td>
+                      {currentSubject !== 'vietnamese' ? (
+                        <td>
+                          {r.subject_type === 'foreigner' &&
+                          r.stay_duration_days !== null &&
+                          r.stay_duration_days !== undefined ? (
+                            <div>
+                              <div style={{ fontWeight: 700, color: '#1B5E20' }}>
+                                {r.stay_duration_days} ngày
+                              </div>
+                              <div style={{ fontSize: 11, color: '#546858' }}>
+                                {r.stay_duration_ymd_short || r.stay_duration_ymd_label}
+                              </div>
+                              {r.stay_duration_group_short ? (
+                                <span
+                                  className="badge badge-warning"
+                                  style={{ marginTop: 3, fontSize: 10.5 }}
+                                >
+                                  {r.stay_duration_group_short}
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <span style={{ color: '#94a396' }}>—</span>
+                          )}
+                        </td>
+                      ) : null}
                       <td>
                         <div>{r.nearest_expiry_date ? formatDate(r.nearest_expiry_date) : 'Không thời hạn'}</div>
                         {r.nearest_expiry_date ? (
