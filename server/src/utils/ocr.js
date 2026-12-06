@@ -255,7 +255,85 @@ Quy tắc bắt buộc để trích xuất chính xác tuyệt đối:
 10. Nếu ảnh quá mờ, bị chói, cắt mất chữ hoặc không phải giấy tờ tùy thân: đặt readable = false.
 11. uncertain_fields: Liệt kê tên key các trường mà chữ bị mờ/nghi ngờ cần cán bộ đối chiếu lại (ví dụ ["visa_number", "entry_date"]). Không bịa đặt thông tin không có trong ảnh.`;
 
-export async function extractForeignerDocsWithGemini(files = []) {
+const DEFAULT_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
+
+function normalizeModelName(name) {
+  return String(name || '')
+    .trim()
+    .replace(/^models\//i, '');
+}
+
+function buildInitialModelCandidates() {
+  const configured = normalizeModelName(config.geminiModel || process.env.GEMINI_MODEL);
+  return Array.from(new Set([configured, ...DEFAULT_FALLBACK_MODELS].filter(Boolean)));
+}
+
+async function callGenerateContent(modelName, requestBody, apiKey, fetchFn) {
+  const cleanModel = normalizeModelName(modelName);
+  return fetchFn(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(28000),
+    }
+  );
+}
+
+async function discoverFlashModels(apiKey, alreadyTriedSet, fetchFn) {
+  try {
+    const res = await fetchFn('https://generativelanguage.googleapis.com/v1beta/models', {
+      method: 'GET',
+      headers: {
+        'x-goog-api-key': apiKey,
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      console.error(`[Gemini OCR] Không thể liệt kê /v1beta/models (${res.status}):`, errBody);
+      return [];
+    }
+
+    const data = await res.json();
+    const models = Array.isArray(data?.models) ? data.models : [];
+
+    const eligible = models
+      .filter((m) => {
+        const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+        const shortName = normalizeModelName(m?.name);
+        if (!methods.includes('generateContent')) return false;
+        if (!shortName || alreadyTriedSet.has(shortName)) return false;
+        if (/embedding|imagen|veo|tts|aqa/i.test(shortName)) return false;
+        return /flash/i.test(shortName);
+      })
+      .map((m) => normalizeModelName(m.name));
+
+    // Ưu tiên các phiên bản mới (3.x -> 2.x -> 1.5 -> latest)
+    eligible.sort((a, b) => {
+      const score = (s) => {
+        if (/flash-latest/i.test(s)) return 50;
+        const m = s.match(/gemini-(\d+(?:\.\d+)?)/i);
+        const ver = m ? parseFloat(m[1]) : 0;
+        return ver * 100 - (/lite/i.test(s) ? 5 : 0) - (/preview|exp/i.test(s) ? 10 : 0);
+      };
+      return score(b) - score(a);
+    });
+
+    console.info('[Gemini OCR] Đã tìm thấy các model flash khả dụng từ API:', eligible);
+    return eligible.slice(0, 4);
+  } catch (err) {
+    console.error('[Gemini OCR] Lỗi khi gọi /v1beta/models:', err?.message || err);
+    return [];
+  }
+}
+
+export async function extractForeignerDocsWithGemini(files = [], { fetchFn = fetch } = {}) {
   if (!config.geminiApiKey) {
     const err = new Error(
       'Hệ thống chưa được cấu hình khóa API đọc ảnh (GEMINI_API_KEY). Vui lòng nhập thông tin thủ công hoặc liên hệ Quản trị viên.'
@@ -278,42 +356,68 @@ export async function extractForeignerDocsWithGemini(files = []) {
   }));
   parts.push({ text: OCR_PROMPT });
 
-  let response;
-  try {
-    response = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': config.geminiApiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-            responseSchema: OCR_RESPONSE_SCHEMA,
-          },
-        }),
-        signal: AbortSignal.timeout(30000),
+  const requestBody = {
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseSchema: OCR_RESPONSE_SCHEMA,
+    },
+  };
+
+  const candidates = buildInitialModelCandidates();
+  const tried = new Set();
+  let response = null;
+  let lastStatus = 0;
+  let lastErrorText = '';
+
+  const tryModels = async (modelList) => {
+    for (const modelName of modelList) {
+      if (tried.has(modelName)) continue;
+      tried.add(modelName);
+      try {
+        const res = await callGenerateContent(modelName, requestBody, config.geminiApiKey, fetchFn);
+        if (res.ok) {
+          response = res;
+          return 'ok';
+        }
+        lastStatus = res.status;
+        lastErrorText = await res.text().catch(() => '');
+        console.error(`[Gemini OCR] Model "${modelName}" trả về lỗi ${res.status}:`, lastErrorText);
+        if (res.status !== 404) {
+          return 'fatal';
+        }
+      } catch (networkErr) {
+        console.error(`[Gemini OCR] Lỗi kết nối với model "${modelName}":`, networkErr?.message || networkErr);
+        const err = new Error(
+          'Không thể kết nối tới dịch vụ nhận diện ảnh Gemini Vision (quá thời gian hoặc lỗi mạng). Vui lòng thử lại hoặc nhập tay.'
+        );
+        err.statusCode = 502;
+        throw err;
       }
-    );
-  } catch (networkErr) {
-    const err = new Error(
-      'Không thể kết nối tới dịch vụ nhận diện ảnh Gemini Vision (quá thời gian hoặc lỗi mạng). Vui lòng thử lại hoặc nhập tay.'
-    );
-    err.statusCode = 502;
-    throw err;
+    }
+    return 'all_404';
+  };
+
+  let outcome = await tryModels(candidates);
+
+  if (outcome === 'all_404') {
+    const discovered = await discoverFlashModels(config.geminiApiKey, tried, fetchFn);
+    if (discovered.length > 0) {
+      outcome = await tryModels(discovered);
+    }
   }
 
-  if (!response.ok) {
-    let apiStatusMsg = `Dịch vụ nhận diện ảnh tạm thời không phản hồi (${response.status}).`;
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
+  if (!response || !response.ok) {
+    let apiStatusMsg = `Dịch vụ nhận diện ảnh tạm thời không phản hồi (${lastStatus || 502}).`;
+    if (lastStatus === 400 || lastStatus === 401 || lastStatus === 403) {
       apiStatusMsg =
         'Khóa API nhận diện ảnh (GEMINI_API_KEY) không hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra cấu hình hoặc nhập thông tin thủ công.';
-    } else if (response.status === 429) {
+    } else if (lastStatus === 429) {
       apiStatusMsg = 'Dịch vụ đọc ảnh đang quá tải lượt gọi. Vui lòng chờ giây lát rồi thử lại hoặc nhập thủ công.';
+    } else if (lastStatus === 404) {
+      apiStatusMsg =
+        'Không tìm thấy model Gemini Flash khả dụng cho khóa API hiện tại (404). Vui lòng kiểm tra lại GEMINI_API_KEY hoặc cấu hình GEMINI_MODEL trên máy chủ.';
     }
     const err = new Error(apiStatusMsg);
     err.statusCode = 502;

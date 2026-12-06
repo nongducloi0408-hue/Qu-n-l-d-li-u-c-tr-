@@ -59,7 +59,7 @@ Hệ thống hỗ trợ nhiều cán bộ truy cập và nhập liệu đồng t
    - `JWT_SECRET` = *(tạo một chuỗi ký tự ngẫu nhiên dài ít nhất 32 ký tự)*
    - `JWT_EXPIRES_IN` = `12h`
    - `CLIENT_ORIGIN` = `https://ten-mien-frontend-cua-ban.vercel.app` *(sẽ cập nhật lại sau Bước 4)*
-   - `GEMINI_API_KEY` = *(tùy chọn — khóa API từ Google AI Studio để bật tính năng chụp/tải ảnh giấy tờ tự động điền thông tin Người nước ngoài bằng model `gemini-2.5-flash`)*
+   - `GEMINI_API_KEY` = *(tùy chọn — khóa API từ Google AI Studio để bật tính năng chụp/tải ảnh giấy tờ tự động điền thông tin Người nước ngoài; mặc định dùng `gemini-3.8-flash` và tự động dự phòng/dò tìm model `flash` khả dụng)*
 4. Bấm **Create Web Service** và chờ Render build xong. Ghi lại URL Backend, ví dụ:
    `https://quan-ly-cu-tru-api.onrender.com`
 5. Kiểm tra nhanh bằng cách mở `https://quan-ly-cu-tru-api.onrender.com/api/health` trên Chrome, thấy `"status": "ok"` là thành công.

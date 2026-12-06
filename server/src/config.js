@@ -58,4 +58,5 @@ export const config = {
     : path.join(serverRoot, 'data', 'residence.db'),
   clientOrigins,
   geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
+  geminiModel: (process.env.GEMINI_MODEL || '').trim() || 'gemini-3.8-flash',
 };
