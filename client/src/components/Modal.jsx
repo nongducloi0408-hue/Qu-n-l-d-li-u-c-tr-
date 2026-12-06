@@ -1,20 +1,41 @@
 import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
 
-export default function Modal({ title, onClose, children, footer, maxWidth = 660 }) {
+export default function Modal({
+  title,
+  onClose,
+  children,
+  footer,
+  maxWidth = 660,
+  closeOnBackdrop = false,
+  closeOnEscape = false,
+}) {
   useEffect(() => {
+    if (!closeOnEscape) return undefined;
     const onKey = (e) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, closeOnEscape]);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        e.stopPropagation();
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (closeOnBackdrop && e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
       <div
         className="modal-panel"
         style={{ maxWidth }}
+        onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">

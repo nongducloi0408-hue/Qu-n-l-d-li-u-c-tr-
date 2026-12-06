@@ -125,8 +125,11 @@ model Resident {
   // Trường chuyên biệt Người nước ngoài
   nationality        String           @default("")
   passportExpiryDate String?          @map("passport_expiry_date")
+  entryDocType       String           @default("") @map("entry_doc_type")
   visaType           String           @default("") @map("visa_type")
+  visaSymbol         String           @default("") @map("visa_symbol")
   visaNumber         String           @default("") @map("visa_number")
+  visaIssueDate      String?          @map("visa_issue_date")
   visaExpiryDate     String?          @map("visa_expiry_date")
   entryDate          String?          @map("entry_date")
   entryPort          String           @default("") @map("entry_port")

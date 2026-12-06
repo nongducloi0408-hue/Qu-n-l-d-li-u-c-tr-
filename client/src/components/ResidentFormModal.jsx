@@ -1,17 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import Modal from './Modal.jsx';
 import DateInput from './DateInput.jsx';
+import VisaSymbolSelect from './VisaSymbolSelect.jsx';
 import { apiRequest } from '../api/client.js';
 import {
   DECLARATION_STATUSES,
+  ENTRY_DOC_TYPES,
   FOREIGNER_CATEGORIES,
   FOREIGNER_RESIDENCE_TYPES,
   inferForeignerCategory,
   RELATIONSHIPS,
   RESIDENCE_STATUSES,
   RESIDENCE_TYPES,
-  VISA_TYPES,
   WORK_PERMIT_STATUSES,
 } from '../utils/constants.js';
 import {
@@ -73,8 +74,11 @@ export default function ResidentFormModal({
     // Trường Người nước ngoài
     nationality: resident?.nationality && resident.nationality !== 'Việt Nam' ? resident.nationality : '',
     passport_expiry_date: resident?.passport_expiry_date ?? '',
-    visa_type: resident?.visa_type || 'Thị thực DL',
+    entry_doc_type: resident?.entry_doc_type || 'Thị thực',
+    visa_type: resident?.visa_type ?? '',
+    visa_symbol: resident?.visa_symbol ?? '',
     visa_number: resident?.visa_number ?? '',
+    visa_issue_date: resident?.visa_issue_date ?? '',
     visa_expiry_date: resident?.visa_expiry_date ?? '',
     entry_date: resident?.entry_date ?? getTodayIso(),
     entry_port: resident?.entry_port ?? 'Sân bay Nội Bài',
@@ -104,6 +108,17 @@ export default function ResidentFormModal({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const initialSnapshotRef = useRef(JSON.stringify(form));
+
+  const handleRequestClose = () => {
+    if (saving) return;
+    if (JSON.stringify(form) !== initialSnapshotRef.current) {
+      if (!window.confirm('Bạn đã nhập dữ liệu nhưng chưa lưu. Bạn có chắc chắn muốn đóng form này?')) {
+        return;
+      }
+    }
+    onClose();
+  };
 
   const isForeigner = form.subject_type === 'foreigner';
   const stayDuration = isForeigner ? computeForeignerStayDurationClient(form) : null;
@@ -233,8 +248,17 @@ export default function ResidentFormModal({
         household_id: form.household_id ? Number(form.household_id) : null,
         expiry_date: form.expiry_date || null,
         passport_expiry_date: form.passport_expiry_date || null,
+        visa_issue_date: form.visa_issue_date || null,
         visa_expiry_date: form.visa_expiry_date || null,
         entry_date: form.entry_date || null,
+        visa_type:
+          form.entry_doc_type === 'Thẻ tạm trú'
+            ? 'Thẻ tạm trú (TRC)'
+            : form.entry_doc_type === 'Miễn thị thực'
+            ? 'Miễn thị thực'
+            : form.visa_symbol
+            ? `Thị thực ${form.visa_symbol}`
+            : form.visa_type || 'Thị thực',
         has_children: Boolean(form.has_children),
         children_count: form.has_children
           ? Number(form.children_count || form.children.length || 0)
@@ -257,11 +281,13 @@ export default function ResidentFormModal({
   return (
     <Modal
       title={isEdit ? `Chỉnh sửa hồ sơ: ${resident.full_name}` : 'Thêm mới hồ sơ cư trú'}
-      onClose={onClose}
-      maxWidth={820}
+      onClose={handleRequestClose}
+      closeOnBackdrop={false}
+      closeOnEscape={false}
+      maxWidth={840}
       footer={
         <>
-          <button type="button" className="btn btn-secondary" onClick={onClose}>
+          <button type="button" className="btn btn-secondary" onClick={handleRequestClose}>
             Hủy bỏ
           </button>
           <button type="submit" form="resident-form" className="btn btn-primary" disabled={saving}>
@@ -563,43 +589,106 @@ export default function ResidentFormModal({
               />
             </div>
 
-            <div className="form-field">
-              <label className="form-label">Loại thị thực / Thẻ tạm trú (Visa / TRC)</label>
-              <select
-                className="select"
-                value={form.visa_type}
-                onChange={(e) => {
-                  const nextVisa = e.target.value;
-                  setForm((prev) => ({
-                    ...prev,
-                    visa_type: nextVisa,
-                    foreigner_category: categoryTouched
-                      ? prev.foreigner_category
-                      : inferForeignerCategory({
-                          visa_type: nextVisa,
-                          residence_type: prev.residence_type,
-                          sponsor_name: prev.sponsor_name,
-                          stay_reason: prev.stay_reason,
-                        }),
-                  }));
-                }}
-              >
-                {VISA_TYPES.map((v) => (
-                  <option key={v} value={v}>
-                    {v}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <div
+              className="form-field full"
+              style={{
+                background: '#f8fbf8',
+                border: '1px solid #cfe0cf',
+                borderRadius: 10,
+                padding: 14,
+              }}
+            >
+              <div style={{ fontWeight: 700, color: '#1B5E20', fontSize: 13.5, marginBottom: 10 }}>
+                Giấy tờ nhập cảnh / cư trú (Thẻ tạm trú / Thị thực / Miễn thị thực)
+              </div>
 
-            <div className="form-field">
-              <label className="form-label">Số thị thực / Thẻ tạm trú</label>
-              <input
-                className="input"
-                value={form.visa_number}
-                onChange={(e) => setForm({ ...form, visa_number: e.target.value })}
-                placeholder="Ví dụ: VN-LD2-90112"
-              />
+              <div className="form-grid">
+                <div className="form-field">
+                  <label className="form-label">Loại giấy tờ nhập cảnh / cư trú *</label>
+                  <select
+                    className="select"
+                    value={form.entry_doc_type}
+                    onChange={(e) => {
+                      const nextDoc = e.target.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        entry_doc_type: nextDoc,
+                        foreigner_category: categoryTouched
+                          ? prev.foreigner_category
+                          : inferForeignerCategory({
+                              entry_doc_type: nextDoc,
+                              visa_symbol: prev.visa_symbol,
+                              visa_type: prev.visa_type,
+                              residence_type: prev.residence_type,
+                              sponsor_name: prev.sponsor_name,
+                              stay_reason: prev.stay_reason,
+                            }),
+                      }));
+                    }}
+                  >
+                    {ENTRY_DOC_TYPES.map((dt) => (
+                      <option key={dt} value={dt}>
+                        {dt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <label className="form-label">
+                    Số {form.entry_doc_type || 'Thẻ tạm trú / Thị thực / Miễn thị thực'}
+                  </label>
+                  <input
+                    className="input"
+                    value={form.visa_number}
+                    onChange={(e) => setForm({ ...form, visa_number: e.target.value })}
+                    placeholder="Ví dụ: VN-LD2-90112 hoặc TRC-KR-22841"
+                  />
+                </div>
+
+                <div className="form-field full">
+                  <label className="form-label">Ký hiệu thị thực (26 ký hiệu chuẩn)</label>
+                  <VisaSymbolSelect
+                    value={form.visa_symbol}
+                    onChange={(sym) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        visa_symbol: sym,
+                        foreigner_category: categoryTouched
+                          ? prev.foreigner_category
+                          : inferForeignerCategory({
+                              entry_doc_type: prev.entry_doc_type,
+                              visa_symbol: sym,
+                              visa_type: prev.visa_type,
+                              residence_type: prev.residence_type,
+                              sponsor_name: prev.sponsor_name,
+                              stay_reason: prev.stay_reason,
+                            }),
+                      }))
+                    }
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label className="form-label">
+                    Ngày cấp ({form.entry_doc_type || 'Thẻ TT / Thị thực / Miễn TT'})
+                  </label>
+                  <DateInput
+                    value={form.visa_issue_date || ''}
+                    onChange={(iso) => setForm({ ...form, visa_issue_date: iso })}
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label className="form-label">
+                    Thời hạn / Ngày hết hạn ({form.entry_doc_type || 'Thẻ TT / Thị thực / Miễn TT'})
+                  </label>
+                  <DateInput
+                    value={form.visa_expiry_date || ''}
+                    onChange={(iso) => setForm({ ...form, visa_expiry_date: iso })}
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="form-field">
@@ -810,19 +899,11 @@ export default function ResidentFormModal({
             </div>
 
             <div className="form-field">
-              <label className="form-label">Ngày hết hạn tạm trú *</label>
+              <label className="form-label">Ngày hết hạn khai báo tạm trú tại địa bàn *</label>
               <DateInput
                 required
                 value={form.expiry_date || ''}
                 onChange={(iso) => setForm({ ...form, expiry_date: iso })}
-              />
-            </div>
-
-            <div className="form-field">
-              <label className="form-label">Ngày hết hạn Visa / Thẻ tạm trú</label>
-              <DateInput
-                value={form.visa_expiry_date || ''}
-                onChange={(iso) => setForm({ ...form, visa_expiry_date: iso })}
               />
             </div>
 

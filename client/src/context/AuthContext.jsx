@@ -27,7 +27,7 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     setAuthFailureHandler((message) => {
-      logout(message || 'Phiên đăng nhập không hợp lệ hoặc tài khoản đã bị thay đổi trạng thái.');
+      logout(message || 'Phiên đăng nhập đã hết hạn hoặc bị thu hồi. Vui lòng đăng nhập lại.');
     });
     return () => setAuthFailureHandler(null);
   }, [logout]);
@@ -46,7 +46,11 @@ export function AuthProvider({ children }) {
       setUser(data.user);
       return data.user;
     } catch (err) {
-      logout(err?.message || '');
+      // Chỉ đăng xuất khi server xác thực trả về 401 (token hết hạn/thu hồi).
+      // Không xóa token hay đăng xuất nếu chỉ bị lỗi mạng tạm thời, 403 hoặc 500.
+      if (err?.status === 401) {
+        logout(err?.message || '');
+      }
       return null;
     } finally {
       setLoading(false);

@@ -10,9 +10,11 @@ import {
   formatDateVi,
   getNowTimestamp,
   getTodayIso,
+  inferEntryDocType,
   inferForeignerCategory,
   normalizeDateToIso,
   normalizeResidentChildrenPayload,
+  normalizeVisaSymbol,
 } from '../utils/status.js';
 
 const router = express.Router();
@@ -24,6 +26,8 @@ async function queryFilteredResidents(user, query) {
     search = '',
     subject_type = '',
     foreigner_category = '',
+    visa_symbol = '',
+    entry_doc_type = '',
     work_permit_status = '',
     residence_type = '',
     residence_status = '',
@@ -78,9 +82,9 @@ async function queryFilteredResidents(user, query) {
   if (String(search).trim()) {
     const q = `%${String(search).trim().toLowerCase()}%`;
     conditions.push(
-      `(lower(r.full_name) LIKE ? OR lower(r.id_number) LIKE ? OR lower(r.address) LIKE ? OR lower(r.phone) LIKE ? OR lower(r.hometown) LIKE ? OR lower(r.nationality) LIKE ? OR lower(r.visa_number) LIKE ? OR lower(r.sponsor_name) LIKE ? OR lower(r.occupation) LIKE ? OR lower(r.job_position) LIKE ? OR lower(r.workplace) LIKE ? OR lower(r.workplace_address) LIKE ? OR lower(COALESCE(h.name, '')) LIKE ? OR lower(COALESCE(r.children_json, '')) LIKE ?)`
+      `(lower(r.full_name) LIKE ? OR lower(r.id_number) LIKE ? OR lower(r.address) LIKE ? OR lower(r.phone) LIKE ? OR lower(r.hometown) LIKE ? OR lower(r.nationality) LIKE ? OR lower(r.visa_number) LIKE ? OR lower(COALESCE(r.visa_symbol, '')) LIKE ? OR lower(COALESCE(r.entry_doc_type, '')) LIKE ? OR lower(r.sponsor_name) LIKE ? OR lower(r.occupation) LIKE ? OR lower(r.job_position) LIKE ? OR lower(r.workplace) LIKE ? OR lower(r.workplace_address) LIKE ? OR lower(COALESCE(h.name, '')) LIKE ? OR lower(COALESCE(r.children_json, '')) LIKE ?)`
     );
-    params.push(q, q, q, q, q, q, q, q, q, q, q, q, q, q);
+    params.push(q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q);
   }
 
   const raw = await queryAll(
@@ -109,6 +113,21 @@ async function queryFilteredResidents(user, query) {
   if (stay_duration_group && stay_duration_group !== 'ALL') {
     items = items.filter(
       (r) => r.subject_type === 'foreigner' && r.stay_duration_group === stay_duration_group
+    );
+  }
+
+  if (visa_symbol && visa_symbol !== 'ALL') {
+    if (visa_symbol === 'CHUA_GAN') {
+      items = items.filter((r) => r.subject_type === 'foreigner' && !r.visa_symbol);
+    } else {
+      const targetSym = normalizeVisaSymbol(visa_symbol);
+      items = items.filter((r) => r.subject_type === 'foreigner' && r.visa_symbol === targetSym);
+    }
+  }
+
+  if (entry_doc_type && entry_doc_type !== 'ALL') {
+    items = items.filter(
+      (r) => r.subject_type === 'foreigner' && r.entry_doc_type === entry_doc_type
     );
   }
 
@@ -206,15 +225,18 @@ router.get(
         { key: 'address', label: 'Địa chỉ cư trú' },
         { key: 'residence_type', label: 'Loại hình cư trú' },
         { key: 'stay_reason', label: 'Lý do tạm trú / Mục đích' },
-        { key: 'visa_type', label: 'Loại Visa / Thẻ tạm trú' },
-        { key: 'visa_number', label: 'Số Visa / TRC' },
-        { key: 'visa_expiry_date', label: 'Hạn Visa / TRC', accessor: (r) => formatDateVi(r.visa_expiry_date) },
+        { key: 'entry_doc_type', label: 'Loại giấy tờ (Thẻ TT / Thị thực / Miễn TT)' },
+        { key: 'visa_symbol', label: 'Ký hiệu thị thực' },
+        { key: 'visa_type', label: 'Chi tiết loại Visa / Thẻ tạm trú' },
+        { key: 'visa_number', label: 'Số Thẻ tạm trú / Thị thực / Miễn TT' },
+        { key: 'visa_issue_date', label: 'Ngày cấp (TRC / Thị thực / Miễn TT)', accessor: (r) => formatDateVi(r.visa_issue_date) },
+        { key: 'visa_expiry_date', label: 'Thời hạn (TRC / Thị thực / Miễn TT)', accessor: (r) => formatDateVi(r.visa_expiry_date) },
         { key: 'entry_date', label: 'Ngày nhập cảnh', accessor: (r) => formatDateVi(r.entry_date) },
         { key: 'entry_port', label: 'Cửa khẩu nhập cảnh' },
         { key: 'declaration_status', label: 'Trạng thái khai báo' },
         { key: 'residence_status', label: 'Trạng thái cư trú' },
         { key: 'registration_date', label: 'Ngày đăng ký / Ngày đến', accessor: (r) => formatDateVi(r.registration_date) },
-        { key: 'expiry_date', label: 'Ngày hết hạn cư trú', accessor: (r) => formatDateVi(r.expiry_date) },
+        { key: 'expiry_date', label: 'Ngày hết hạn tạm trú tại địa bàn', accessor: (r) => formatDateVi(r.expiry_date) },
         {
           key: 'stay_duration_days',
           label: 'Số ngày cư trú (NNN)',
@@ -547,8 +569,11 @@ router.post(
       // Foreigner
       nationality = '',
       passport_expiry_date = null,
+      entry_doc_type = '',
       visa_type = '',
+      visa_symbol = '',
       visa_number = '',
+      visa_issue_date = null,
       visa_expiry_date = null,
       entry_date = null,
       entry_port = '',
@@ -620,11 +645,37 @@ router.post(
     }
 
     const cleanExpiry = finalResType === 'Thường trú' && !cleanExpiryInput ? null : cleanExpiryInput;
+    const cleanVisaSymbol = subjectType === 'foreigner' ? normalizeVisaSymbol(visa_symbol) : '';
+    const cleanVisaNumber = subjectType === 'foreigner' ? String(visa_number || '').trim().toUpperCase() : '';
+    const cleanVisaIssueDate =
+      subjectType === 'foreigner' && visa_issue_date ? normalizeDateToIso(visa_issue_date) : null;
+    const cleanEntryDocType =
+      subjectType === 'foreigner'
+        ? inferEntryDocType({
+            entry_doc_type,
+            visa_type,
+            visa_symbol: cleanVisaSymbol,
+            visa_number: cleanVisaNumber,
+          })
+        : '';
+    const cleanVisaType =
+      subjectType === 'foreigner'
+        ? String(visa_type || '').trim() ||
+          (cleanEntryDocType === 'Thẻ tạm trú'
+            ? 'Thẻ tạm trú (TRC)'
+            : cleanEntryDocType === 'Miễn thị thực'
+            ? 'Miễn thị thực'
+            : cleanVisaSymbol
+            ? `Thị thực ${cleanVisaSymbol}`
+            : cleanEntryDocType)
+        : '';
     const finalForeignerCategory =
       subjectType === 'foreigner'
         ? String(foreigner_category || '').trim() ||
           inferForeignerCategory({
-            visa_type,
+            visa_type: cleanVisaType,
+            visa_symbol: cleanVisaSymbol,
+            entry_doc_type: cleanEntryDocType,
             residence_type: finalResType,
             sponsor_name,
             stay_reason,
@@ -651,12 +702,12 @@ router.post(
           subject_type, household_id, full_name, dob, gender, id_type, id_number, phone,
           area_id, address, residence_type, residence_status, registration_date, expiry_date, notes,
           hometown, permanent_address, occupation, relationship, stay_reason,
-          nationality, passport_expiry_date, visa_type, visa_number, visa_expiry_date,
+          nationality, passport_expiry_date, entry_doc_type, visa_type, visa_symbol, visa_number, visa_issue_date, visa_expiry_date,
           entry_date, entry_port, sponsor_name, sponsor_phone, declaration_status,
           job_position, workplace, workplace_address, work_permit_status, foreigner_category,
           has_children, children_count, children_json,
           created_by, updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           subjectType,
           finalHouseholdId,
@@ -680,8 +731,11 @@ router.post(
           String(stay_reason || '').trim(),
           subjectType === 'foreigner' ? String(nationality || '').trim() : 'Việt Nam',
           subjectType === 'foreigner' ? cleanPassportExp : null,
-          subjectType === 'foreigner' ? String(visa_type || '').trim() : '',
-          subjectType === 'foreigner' ? String(visa_number || '').trim().toUpperCase() : '',
+          cleanEntryDocType,
+          cleanVisaType,
+          cleanVisaSymbol,
+          cleanVisaNumber,
+          cleanVisaIssueDate,
           subjectType === 'foreigner' ? cleanVisaExp : null,
           subjectType === 'foreigner' ? cleanEntryDate : null,
           subjectType === 'foreigner' ? String(entry_port || '').trim() : '',
@@ -827,6 +881,14 @@ router.put(
         : body.passport_expiry_date
         ? normalizeDateToIso(body.passport_expiry_date)
         : null;
+    const nextVisaIssueDate =
+      subjectType === 'foreigner'
+        ? body.visa_issue_date === undefined
+          ? existing.visa_issue_date ?? null
+          : body.visa_issue_date
+          ? normalizeDateToIso(body.visa_issue_date)
+          : null
+        : null;
     const nextVisaExp =
       body.visa_expiry_date === undefined
         ? existing.visa_expiry_date
@@ -839,11 +901,42 @@ router.put(
         : body.entry_date
         ? normalizeDateToIso(body.entry_date)
         : null;
+    const nextVisaSymbol =
+      subjectType === 'foreigner'
+        ? normalizeVisaSymbol(body.visa_symbol !== undefined ? body.visa_symbol : existing.visa_symbol)
+        : '';
+    const nextVisaNumber =
+      subjectType === 'foreigner'
+        ? String(body.visa_number ?? existing.visa_number ?? '').trim().toUpperCase()
+        : '';
+    const nextEntryDocType =
+      subjectType === 'foreigner'
+        ? inferEntryDocType({
+            entry_doc_type: body.entry_doc_type !== undefined ? body.entry_doc_type : existing.entry_doc_type,
+            visa_type: body.visa_type !== undefined ? body.visa_type : existing.visa_type,
+            visa_symbol: nextVisaSymbol,
+            visa_number: nextVisaNumber,
+          })
+        : '';
+    const rawNextVisaType = body.visa_type !== undefined ? String(body.visa_type || '').trim() : existing.visa_type || '';
+    const nextVisaType =
+      subjectType === 'foreigner'
+        ? rawNextVisaType ||
+          (nextEntryDocType === 'Thẻ tạm trú'
+            ? 'Thẻ tạm trú (TRC)'
+            : nextEntryDocType === 'Miễn thị thực'
+            ? 'Miễn thị thực'
+            : nextVisaSymbol
+            ? `Thị thực ${nextVisaSymbol}`
+            : nextEntryDocType)
+        : '';
     const nextForeignerCategory =
       subjectType === 'foreigner'
         ? String(body.foreigner_category ?? existing.foreigner_category ?? '').trim() ||
           inferForeignerCategory({
-            visa_type: body.visa_type ?? existing.visa_type,
+            visa_type: nextVisaType,
+            visa_symbol: nextVisaSymbol,
+            entry_doc_type: nextEntryDocType,
             residence_type: nextResidenceType,
             sponsor_name: body.sponsor_name ?? existing.sponsor_name,
             stay_reason: body.stay_reason ?? existing.stay_reason,
@@ -886,7 +979,7 @@ router.put(
           phone = ?, area_id = ?, address = ?, residence_type = ?, residence_status = ?,
           registration_date = ?, expiry_date = ?, notes = ?,
           hometown = ?, permanent_address = ?, occupation = ?, relationship = ?, stay_reason = ?,
-          nationality = ?, passport_expiry_date = ?, visa_type = ?, visa_number = ?, visa_expiry_date = ?,
+          nationality = ?, passport_expiry_date = ?, entry_doc_type = ?, visa_type = ?, visa_symbol = ?, visa_number = ?, visa_issue_date = ?, visa_expiry_date = ?,
           entry_date = ?, entry_port = ?, sponsor_name = ?, sponsor_phone = ?, declaration_status = ?,
           job_position = ?, workplace = ?, workplace_address = ?, work_permit_status = ?, foreigner_category = ?,
           has_children = ?, children_count = ?, children_json = ?,
@@ -917,8 +1010,11 @@ router.put(
             ? String(body.nationality ?? existing.nationality).trim()
             : 'Việt Nam',
           nextPassportExp,
-          String(body.visa_type ?? existing.visa_type).trim(),
-          String(body.visa_number ?? existing.visa_number).trim().toUpperCase(),
+          nextEntryDocType,
+          nextVisaType,
+          nextVisaSymbol,
+          nextVisaNumber,
+          nextVisaIssueDate,
           nextVisaExp,
           nextEntryDate,
           String(body.entry_port ?? existing.entry_port).trim(),

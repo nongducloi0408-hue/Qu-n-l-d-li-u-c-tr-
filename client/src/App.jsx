@@ -22,6 +22,8 @@ const DEFAULT_RESIDENT_FILTERS = {
   search: '',
   subject_type: 'ALL',
   foreigner_category: 'ALL',
+  visa_symbol: 'ALL',
+  entry_doc_type: 'ALL',
   work_permit_status: 'ALL',
   residence_type: 'ALL',
   residence_status: 'ALL',

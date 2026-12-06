@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import Modal from './Modal.jsx';
 import DateInput from './DateInput.jsx';
@@ -41,6 +41,17 @@ export default function HouseholdFormModal({ user, areas = [], household = null,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const initialSnapshotRef = useRef(JSON.stringify(form));
+
+  const handleRequestClose = () => {
+    if (saving) return;
+    if (JSON.stringify(form) !== initialSnapshotRef.current) {
+      if (!window.confirm('Bạn đã nhập thông tin nhưng chưa lưu. Bạn có chắc chắn muốn đóng form này?')) {
+        return;
+      }
+    }
+    onClose();
+  };
 
   const handleToggleChildren = (hasKids) => {
     setForm((prev) => {
@@ -136,11 +147,12 @@ export default function HouseholdFormModal({ user, areas = [], household = null,
   return (
     <Modal
       title={isEdit ? `Chỉnh sửa hộ / cơ sở: ${household.name}` : 'Thêm mới hộ / cơ sở lưu trú'}
-      onClose={onClose}
+      onClose={handleRequestClose}
+      closeOnBackdrop={false}
       maxWidth={780}
       footer={
         <>
-          <button type="button" className="btn btn-secondary" onClick={onClose}>
+          <button type="button" className="btn btn-secondary" onClick={handleRequestClose}>
             Hủy bỏ
           </button>
           <button type="submit" form="household-form" className="btn btn-primary" disabled={saving}>

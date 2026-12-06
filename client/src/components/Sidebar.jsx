@@ -118,7 +118,7 @@ export default function Sidebar({
               color: '#fff',
               borderColor: 'rgba(255,255,255,0.2)',
             }}
-            onClick={onLogout}
+            onClick={() => onLogout('')}
           >
             <LogOut size={14} /> Đăng xuất
           </button>

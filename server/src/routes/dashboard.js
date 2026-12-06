@@ -3,7 +3,14 @@ import { queryAll, queryOne } from '../db/adapter.js';
 import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
 import { buildAreaFilter, requirePermission } from '../middleware/rbac.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { enrichResident, FOREIGNER_CATEGORIES, FOREIGNER_STAY_GROUPS } from '../utils/status.js';
+import {
+  diffDaysFromToday,
+  enrichResident,
+  ENTRY_DOC_TYPES,
+  FOREIGNER_CATEGORIES,
+  FOREIGNER_STAY_GROUPS,
+  VISA_SYMBOLS,
+} from '../utils/status.js';
 
 const router = express.Router();
 
@@ -122,6 +129,38 @@ router.get(
       };
     });
 
+    const byVisaSymbol = VISA_SYMBOLS.map((sym) => {
+      const list = foreignResidents.filter((r) => r.visa_symbol === sym.code);
+      return {
+        code: sym.code,
+        description: sym.description,
+        count: list.length,
+        expiring: list.filter((r) => r.validity_status === 'expiring').length,
+        expired: list.filter((r) => r.validity_status === 'expired').length,
+      };
+    });
+
+    const byEntryDocType = [...ENTRY_DOC_TYPES, 'Chưa phân loại'].map((docType) => {
+      const list = foreignResidents.filter((r) =>
+        docType === 'Chưa phân loại' ? !r.entry_doc_type : r.entry_doc_type === docType
+      );
+      const docStatuses = list.map((r) => {
+        if (!r.visa_expiry_date) return 'no_expiry';
+        const d = diffDaysFromToday(r.visa_expiry_date);
+        if (d === null) return 'no_expiry';
+        if (d < 0) return 'expired';
+        if (d <= 30) return 'expiring';
+        return 'valid';
+      });
+      return {
+        doc_type: docType,
+        count: list.length,
+        valid: docStatuses.filter((s) => s === 'valid' || s === 'no_expiry').length,
+        expiring: docStatuses.filter((s) => s === 'expiring').length,
+        expired: docStatuses.filter((s) => s === 'expired').length,
+      };
+    });
+
     // Danh sách địa bàn động từ CSDL
     const dbAreas = await queryAll(
       'SELECT id, name, code, sort_order FROM areas WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'
@@ -192,6 +231,8 @@ router.get(
       bySubjectType,
       byForeignerCategory,
       byForeignerStayDuration,
+      byVisaSymbol,
+      byEntryDocType,
       byArea,
       monthlyTrend: monthBuckets,
       alerts,

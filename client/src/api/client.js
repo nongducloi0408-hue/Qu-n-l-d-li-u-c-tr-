@@ -35,16 +35,13 @@ function buildQuery(params = {}) {
   return str ? `?${str}` : '';
 }
 
-const INVALID_ACCOUNT_CODES = new Set(['ACCOUNT_LOCKED', 'ACCOUNT_PENDING', 'NO_ROLE']);
-
 function handlePossibleAuthInvalid(path, status, data, onUnauthorized) {
   const isAuthEndpoint = path === '/auth/login' || path === '/auth/register';
   if (isAuthEndpoint) return;
 
-  const isInvalidAccount =
-    status === 401 || (status === 403 && data?.code && INVALID_ACCOUNT_CODES.has(data.code));
-
-  if (!isInvalidAccount) return;
+  // Chỉ đăng xuất khi token thực sự hết hạn hoặc không hợp lệ (401).
+  // Tuyệt đối KHÔNG đăng xuất khi gặp lỗi 403 (thiếu quyền thao tác), lỗi mạng hoặc lỗi server 500.
+  if (status !== 401) return;
 
   if (onUnauthorized) {
     onUnauthorized(data?.message, data?.code);

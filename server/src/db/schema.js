@@ -1,5 +1,9 @@
 import { execScript, execute, isPostgres, queryAll } from './adapter.js';
-import { inferForeignerCategory } from '../utils/status.js';
+import {
+  inferEntryDocType,
+  inferForeignerCategory,
+  inferVisaSymbolFromType,
+} from '../utils/status.js';
 
 async function ensureColumns() {
   const pg = isPostgres();
@@ -9,6 +13,9 @@ async function ensureColumns() {
     { name: 'workplace_address', def: "TEXT DEFAULT ''" },
     { name: 'work_permit_status', def: "TEXT DEFAULT ''" },
     { name: 'foreigner_category', def: "TEXT DEFAULT ''" },
+    { name: 'visa_symbol', def: "TEXT DEFAULT ''" },
+    { name: 'entry_doc_type', def: "TEXT DEFAULT ''" },
+    { name: 'visa_issue_date', def: 'TEXT DEFAULT NULL' },
     { name: 'has_children', def: 'INTEGER NOT NULL DEFAULT 0' },
     { name: 'children_count', def: 'INTEGER NOT NULL DEFAULT 0' },
     { name: 'children_json', def: "TEXT NOT NULL DEFAULT '[]'" },
@@ -46,17 +53,37 @@ async function ensureColumns() {
   }
 
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_foreigner_cat ON residents(foreigner_category);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_visa_symbol ON residents(visa_symbol);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_has_children ON residents(has_children);');
 
   // Tự động phân loại Diện 1..4 cho các hồ sơ người nước ngoài cũ chưa có foreigner_category
   const missingCatRows = await queryAll(
-    `SELECT id, visa_type, residence_type, sponsor_name, stay_reason, registration_date, expiry_date
+    `SELECT id, visa_type, visa_symbol, entry_doc_type, residence_type, sponsor_name, stay_reason, registration_date, expiry_date
      FROM residents
      WHERE subject_type = 'foreigner' AND (foreigner_category IS NULL OR foreigner_category = '')`
   );
   for (const r of missingCatRows) {
     const inferred = inferForeignerCategory(r);
     await execute('UPDATE residents SET foreigner_category = ? WHERE id = ?', [inferred, r.id]);
+  }
+
+  // Tự động đồng bộ entry_doc_type và visa_symbol cho dữ liệu người nước ngoài cũ (chỉ điền nếu đang trống)
+  const missingDocRows = await queryAll(
+    `SELECT id, visa_type, visa_number, visa_symbol, entry_doc_type
+     FROM residents
+     WHERE subject_type = 'foreigner'
+       AND ((visa_symbol IS NULL OR visa_symbol = '') OR (entry_doc_type IS NULL OR entry_doc_type = ''))`
+  );
+  for (const r of missingDocRows) {
+    const nextSym = r.visa_symbol || inferVisaSymbolFromType(r.visa_type);
+    const nextDoc = r.entry_doc_type || inferEntryDocType({ ...r, visa_symbol: nextSym });
+    if (nextSym !== (r.visa_symbol || '') || nextDoc !== (r.entry_doc_type || '')) {
+      await execute('UPDATE residents SET visa_symbol = ?, entry_doc_type = ? WHERE id = ?', [
+        nextSym,
+        nextDoc,
+        r.id,
+      ]);
+    }
   }
 }
 
@@ -158,8 +185,11 @@ export async function createSchema() {
       -- Trường chuyên biệt Người nước ngoài
       nationality TEXT DEFAULT '',
       passport_expiry_date TEXT DEFAULT NULL,
+      entry_doc_type TEXT DEFAULT '',
       visa_type TEXT DEFAULT '',
+      visa_symbol TEXT DEFAULT '',
       visa_number TEXT DEFAULT '',
+      visa_issue_date TEXT DEFAULT NULL,
       visa_expiry_date TEXT DEFAULT NULL,
       entry_date TEXT DEFAULT NULL,
       entry_port TEXT DEFAULT '',

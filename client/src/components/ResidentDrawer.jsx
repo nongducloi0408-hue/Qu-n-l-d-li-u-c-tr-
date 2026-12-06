@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { CalendarPlus, Edit3, RefreshCw, Trash2, X } from 'lucide-react';
 import { apiRequest } from '../api/client.js';
 import DateInput from './DateInput.jsx';
-import { DECLARATION_STATUSES, RESIDENCE_STATUSES } from '../utils/constants.js';
+import { DECLARATION_STATUSES, RESIDENCE_STATUSES, VISA_SYMBOLS } from '../utils/constants.js';
 import {
   addDaysToIso,
   canEditArea,
@@ -132,8 +132,21 @@ export default function ResidentDrawer({
   };
 
   return (
-    <div className="overlay-backdrop" onClick={onClose}>
-      <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="overlay-backdrop"
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (mode === 'view' && e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        className="drawer-panel"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="drawer-header">
           <div>
             <h3>Hồ sơ cư trú chi tiết (Tầng 3)</h3>
@@ -241,7 +254,9 @@ export default function ResidentDrawer({
                     </div>
                     {isForeigner ? (
                       <div className="form-field">
-                        <label className="form-label">Ngày hết hạn Visa / TRC mới</label>
+                        <label className="form-label">
+                          Thời hạn mới ({resident.entry_doc_type || 'Thẻ tạm trú / Thị thực / Miễn TT'})
+                        </label>
                         <DateInput
                           value={renewVisaDate}
                           onChange={(iso) => setRenewVisaDate(iso)}
@@ -426,13 +441,37 @@ export default function ResidentDrawer({
                     <div className="detail-item-val">{formatDate(resident.passport_expiry_date)}</div>
                   </div>
                   <div>
-                    <div className="detail-item-label">Loại &amp; Số Visa / Thẻ tạm trú</div>
+                    <div className="detail-item-label">Loại giấy tờ nhập cảnh / cư trú</div>
                     <div className="detail-item-val">
-                      {resident.visa_type || '—'} {resident.visa_number ? `(${resident.visa_number})` : ''}
+                      {resident.entry_doc_type || resident.visa_type || '—'}
+                      {resident.visa_number ? ` • Số: ${resident.visa_number}` : ''}
                     </div>
                   </div>
                   <div>
-                    <div className="detail-item-label">Hạn Visa / Thẻ tạm trú</div>
+                    <div className="detail-item-label">Ký hiệu thị thực</div>
+                    <div className="detail-item-val">
+                      {resident.visa_symbol ? (
+                        <div>
+                          <span className="badge badge-foreigner">{resident.visa_symbol}</span>
+                          <div style={{ fontSize: 11.5, color: '#546858', fontWeight: 400, marginTop: 3 }}>
+                            {VISA_SYMBOLS.find((s) => s.code === resident.visa_symbol)?.description || ''}
+                          </div>
+                        </div>
+                      ) : (
+                        '—'
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="detail-item-label">
+                      Ngày cấp ({resident.entry_doc_type || 'Thẻ TT / Thị thực / Miễn TT'})
+                    </div>
+                    <div className="detail-item-val">{formatDate(resident.visa_issue_date)}</div>
+                  </div>
+                  <div>
+                    <div className="detail-item-label">
+                      Thời hạn ({resident.entry_doc_type || 'Thẻ TT / Thị thực / Miễn TT'})
+                    </div>
                     <div className="detail-item-val">{formatDate(resident.visa_expiry_date)}</div>
                   </div>
                   <div>
@@ -484,7 +523,7 @@ export default function ResidentDrawer({
                     <div className="detail-item-val">{resident.address}</div>
                   </div>
                   <div>
-                    <div className="detail-item-label">Ngày đến / Hạn tạm trú</div>
+                    <div className="detail-item-label">Ngày đến / Hạn tạm trú tại địa bàn</div>
                     <div className="detail-item-val">
                       {formatDate(resident.registration_date)} →{' '}
                       {resident.expiry_date ? formatDate(resident.expiry_date) : 'Đang cư trú'}

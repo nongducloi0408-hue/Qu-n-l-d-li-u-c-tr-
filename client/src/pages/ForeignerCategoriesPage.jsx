@@ -5,9 +5,11 @@ import Modal from '../components/Modal.jsx';
 import DateInput from '../components/DateInput.jsx';
 import {
   DECLARATION_STATUSES,
+  ENTRY_DOC_TYPES,
   FOREIGNER_CATEGORIES,
   FOREIGNER_STAY_GROUPS,
   RESIDENCE_STATUSES,
+  VISA_SYMBOLS,
   WORK_PERMIT_STATUSES,
 } from '../utils/constants.js';
 import {
@@ -31,6 +33,8 @@ export default function ForeignerCategoriesPage({
     search: '',
     subject_type: 'foreigner',
     foreigner_category: initialCategory || 'ALL',
+    visa_symbol: 'ALL',
+    entry_doc_type: 'ALL',
     work_permit_status: 'ALL',
     area_id: 'ALL',
     validity_status: 'ALL',
@@ -301,6 +305,39 @@ export default function ForeignerCategoriesPage({
         </div>
 
         <div className="filter-group">
+          <label className="filter-label">Loại giấy tờ</label>
+          <select
+            className="select"
+            value={filters.entry_doc_type || 'ALL'}
+            onChange={(e) => updateFilter({ entry_doc_type: e.target.value })}
+          >
+            <option value="ALL">Tất cả giấy tờ</option>
+            {ENTRY_DOC_TYPES.map((dt) => (
+              <option key={dt} value={dt}>
+                {dt}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="filter-group">
+          <label className="filter-label">Ký hiệu thị thực</label>
+          <select
+            className="select"
+            value={filters.visa_symbol || 'ALL'}
+            onChange={(e) => updateFilter({ visa_symbol: e.target.value })}
+          >
+            <option value="ALL">Tất cả 26 ký hiệu</option>
+            <option value="CHUA_GAN">Chưa gắn ký hiệu</option>
+            {VISA_SYMBOLS.map((s) => (
+              <option key={s.code} value={s.code}>
+                {s.code}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="filter-group">
           <label className="filter-label">Giấy phép lao động (GPLĐ)</label>
           <select
             className="select"
@@ -396,6 +433,8 @@ export default function ForeignerCategoriesPage({
                 search: '',
                 subject_type: 'foreigner',
                 foreigner_category: 'ALL',
+                visa_symbol: 'ALL',
+                entry_doc_type: 'ALL',
                 work_permit_status: 'ALL',
                 area_id: 'ALL',
                 validity_status: 'ALL',
@@ -456,7 +495,8 @@ export default function ForeignerCategoriesPage({
                 ) : null}
                 <th>Họ tên / Quốc tịch</th>
                 <th>Diện quản lý</th>
-                <th>Hộ chiếu / Thị thực</th>
+                <th>Ký hiệu thị thực</th>
+                <th>Hộ chiếu / Giấy tờ NNN &amp; Thời hạn</th>
                 <th>Nghề nghiệp / Nơi làm việc</th>
                 <th>GPLĐ</th>
                 <th>Địa bàn / Bảo lãnh</th>
@@ -469,13 +509,13 @@ export default function ForeignerCategoriesPage({
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 11 : 10} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 12 : 11} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
                     Đang tải danh sách phân loại 04 diện...
                   </td>
                 </tr>
               ) : data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 11 : 10} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 12 : 11} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
                     Chưa có hồ sơ người nước ngoài thuộc diện đang lọc.
                   </td>
                 </tr>
@@ -502,10 +542,27 @@ export default function ForeignerCategoriesPage({
                       <span className="badge badge-foreigner">{r.foreigner_category || 'Chưa phân'}</span>
                     </td>
                     <td>
+                      {r.visa_symbol ? (
+                        <span className="badge badge-type" style={{ fontWeight: 800 }}>
+                          {r.visa_symbol}
+                        </span>
+                      ) : (
+                        <span className="badge badge-neutral">—</span>
+                      )}
+                    </td>
+                    <td>
                       <div style={{ fontWeight: 600 }}>{r.id_number}</div>
-                      <div style={{ fontSize: 11.5, color: '#647868' }}>
-                        {r.visa_type || '—'} {r.visa_number ? `• ${r.visa_number}` : ''}
+                      <div style={{ fontSize: 11.5, color: '#546858' }}>
+                        {r.entry_doc_type || r.visa_type || '—'}
+                        {r.visa_number ? ` • ${r.visa_number}` : ''}
                       </div>
+                      {r.visa_issue_date || r.visa_expiry_date ? (
+                        <div style={{ fontSize: 11, color: '#647868' }}>
+                          {r.visa_issue_date ? `Cấp: ${formatDate(r.visa_issue_date)}` : ''}
+                          {r.visa_issue_date && r.visa_expiry_date ? ' → ' : ''}
+                          {r.visa_expiry_date ? `Hạn: ${formatDate(r.visa_expiry_date)}` : ''}
+                        </div>
+                      ) : null}
                     </td>
                     <td style={{ maxWidth: 230 }}>
                       <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>

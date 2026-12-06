@@ -21,9 +21,10 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
 
-  const [drilldownGroup, setDrilldownGroup] = useState(null);
+  const [drilldownMeta, setDrilldownMeta] = useState(null);
   const [drilldownItems, setDrilldownItems] = useState([]);
   const [drilldownLoading, setDrilldownLoading] = useState(false);
+  const [showAllVisaSymbols, setShowAllVisaSymbols] = useState(false);
 
   const accessibleAreas = getEditableAreas(user, areas);
 
@@ -61,13 +62,13 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
     }
   };
 
-  const handleExportStayDurationSummary = async () => {
+  const handleExportSummary = async (type, filename) => {
     setExporting(true);
     try {
       await downloadCsv(
         '/reports/export',
-        { area_id: areaFilter, subject_type: subjectFilter, type: 'stay_duration' },
-        'thong-ke-6-moc-cu-tru-nnn.csv'
+        { area_id: areaFilter, subject_type: subjectFilter, type },
+        filename
       );
     } catch (err) {
       setError(err.message);
@@ -76,20 +77,20 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
     }
   };
 
-  const openStayDurationDrilldown = async (grp) => {
-    setDrilldownGroup(grp);
+  const openDrilldown = async ({ title, subtitle, queryParams, exportFilename }) => {
+    setDrilldownMeta({ title, subtitle, queryParams, exportFilename });
     setDrilldownLoading(true);
     setDrilldownItems([]);
     try {
       const res = await apiRequest('/residents', {
         params: {
           subject_type: 'foreigner',
-          stay_duration_group: grp.key,
           area_id: areaFilter,
           exclude_departed: '1',
           sortBy: 'stay_duration_days',
           sortDir: 'desc',
           limit: 100,
+          ...queryParams,
         },
       });
       setDrilldownItems(res.items || []);
@@ -100,18 +101,44 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
     }
   };
 
+  const openStayDurationDrilldown = (grp) =>
+    openDrilldown({
+      title: `Danh sách Người nước ngoài — ${grp.label}`,
+      subtitle: `nhóm thời hạn ${grp.label}`,
+      queryParams: { stay_duration_group: grp.key },
+      exportFilename: `danh-sach-nnn-${grp.key}.csv`,
+    });
+
+  const openVisaSymbolDrilldown = (sym) =>
+    openDrilldown({
+      title: `Danh sách Người nước ngoài — Ký hiệu ${sym.code === 'CHUA_GAN' ? 'Chưa gắn' : sym.code}`,
+      subtitle: `ký hiệu thị thực ${sym.code === 'CHUA_GAN' ? 'Chưa gắn' : sym.code}`,
+      queryParams: { visa_symbol: sym.code },
+      exportFilename: `danh-sach-nnn-ky-hieu-${sym.code}.csv`,
+    });
+
+  const openEntryDocDrilldown = (doc) => {
+    if (doc.doc_type === 'Chưa phân loại') return;
+    openDrilldown({
+      title: `Danh sách Người nước ngoài — ${doc.doc_type}`,
+      subtitle: `loại giấy tờ ${doc.doc_type}`,
+      queryParams: { entry_doc_type: doc.doc_type },
+      exportFilename: `danh-sach-nnn-giay-to.csv`,
+    });
+  };
+
   const handleExportDrilldownList = async () => {
-    if (!drilldownGroup) return;
+    if (!drilldownMeta) return;
     try {
       await downloadCsv(
         '/residents/export',
         {
           subject_type: 'foreigner',
-          stay_duration_group: drilldownGroup.key,
           area_id: areaFilter,
           exclude_departed: '1',
+          ...drilldownMeta.queryParams,
         },
-        `danh-sach-nnn-${drilldownGroup.key}.csv`
+        drilldownMeta.exportFilename
       );
     } catch (err) {
       setError(err.message);
@@ -504,7 +531,7 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm no-print"
-                  onClick={handleExportStayDurationSummary}
+                  onClick={() => handleExportSummary('stay_duration', 'thong-ke-6-moc-cu-tru-nnn.csv')}
                   disabled={exporting}
                 >
                   <Download size={14} /> Xuất CSV 6 mốc
@@ -575,6 +602,183 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-header">
+              <h2 className="card-title">
+                3e. Thống kê Người nước ngoài theo Ký hiệu thị thực (bấm ký hiệu để xem danh sách)
+              </h2>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} className="no-print">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowAllVisaSymbols((prev) => !prev)}
+                >
+                  {showAllVisaSymbols ? 'Chỉ hiện ký hiệu có NNN' : 'Hiện đủ 26 ký hiệu'}
+                </button>
+                {hasPerm(user, 'export') ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => handleExportSummary('visa_symbol', 'thong-ke-ky-hieu-thi-thuc.csv')}
+                    disabled={exporting}
+                  >
+                    <Download size={14} /> Xuất CSV ký hiệu
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Ký hiệu thị thực</th>
+                    <th>Ý nghĩa / Đối tượng cấp</th>
+                    <th>Số NNN</th>
+                    <th>Tỷ lệ</th>
+                    <th>Còn hạn</th>
+                    <th>Sắp hết hạn</th>
+                    <th>Quá hạn</th>
+                    <th className="no-print">Chi tiết</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(showAllVisaSymbols
+                    ? data.byVisaSymbol || []
+                    : (data.byVisaSymbol || []).filter((s) => s.count > 0)
+                  ).length === 0 ? (
+                    <tr>
+                      <td colSpan={8} style={{ textAlign: 'center', padding: 18, color: '#647868' }}>
+                        Chưa có dữ liệu ký hiệu thị thực trong phạm vi lọc.
+                      </td>
+                    </tr>
+                  ) : (
+                    (showAllVisaSymbols
+                      ? data.byVisaSymbol || []
+                      : (data.byVisaSymbol || []).filter((s) => s.count > 0)
+                    ).map((sym) => (
+                      <tr
+                        key={sym.code}
+                        className="clickable-row"
+                        onClick={() => openVisaSymbolDrilldown(sym)}
+                      >
+                        <td>
+                          <span className="badge badge-foreigner" style={{ fontWeight: 800 }}>
+                            {sym.code === 'CHUA_GAN' ? 'Chưa gắn' : sym.code}
+                          </span>
+                        </td>
+                        <td style={{ fontSize: 12, color: '#415545', maxWidth: 360 }}>{sym.description}</td>
+                        <td style={{ fontWeight: 700 }}>{sym.count}</td>
+                        <td>{sym.percentage}%</td>
+                        <td>
+                          <span className="badge badge-valid">{sym.valid}</span>
+                        </td>
+                        <td>
+                          <span className={sym.expiring > 0 ? 'badge badge-warning' : 'badge badge-neutral'}>
+                            {sym.expiring}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={sym.expired > 0 ? 'badge badge-danger' : 'badge badge-neutral'}>
+                            {sym.expired}
+                          </span>
+                        </td>
+                        <td className="no-print">
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openVisaSymbolDrilldown(sym);
+                            }}
+                          >
+                            <Eye size={13} /> Xem
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-header">
+              <h2 className="card-title">
+                3f. Thống kê theo Loại &amp; Thời hạn Thẻ tạm trú / Thị thực / Miễn thị thực
+              </h2>
+              {hasPerm(user, 'export') ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm no-print"
+                  onClick={() => handleExportSummary('entry_doc_type', 'thong-ke-loai-giay-to-nnn.csv')}
+                  disabled={exporting}
+                >
+                  <Download size={14} /> Xuất CSV loại giấy tờ
+                </button>
+              ) : null}
+            </div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Loại giấy tờ nhập cảnh / cư trú</th>
+                    <th>Số NNN</th>
+                    <th>Tỷ lệ</th>
+                    <th>Còn hạn</th>
+                    <th>Sắp hết hạn (≤30 ngày)</th>
+                    <th>Đã quá hạn</th>
+                    <th className="no-print">Chi tiết</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(data.byEntryDocType || [])
+                    .filter((d) => d.doc_type !== 'Chưa phân loại' || d.count > 0)
+                    .map((doc) => (
+                      <tr
+                        key={doc.doc_type}
+                        className={doc.doc_type !== 'Chưa phân loại' ? 'clickable-row' : ''}
+                        onClick={() => openEntryDocDrilldown(doc)}
+                      >
+                        <td style={{ fontWeight: 700, color: '#1B5E20' }}>{doc.doc_type}</td>
+                        <td style={{ fontWeight: 700 }}>{doc.count}</td>
+                        <td>{doc.percentage}%</td>
+                        <td>
+                          <span className="badge badge-valid">{doc.valid}</span>
+                        </td>
+                        <td>
+                          <span className={doc.expiring > 0 ? 'badge badge-warning' : 'badge badge-neutral'}>
+                            {doc.expiring}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={doc.expired > 0 ? 'badge badge-danger' : 'badge badge-neutral'}>
+                            {doc.expired}
+                          </span>
+                        </td>
+                        <td className="no-print">
+                          {doc.doc_type !== 'Chưa phân loại' ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEntryDocDrilldown(doc);
+                              }}
+                            >
+                              <Eye size={13} /> Xem
+                            </button>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
             </div>
           </div>
 
@@ -677,11 +881,11 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
           </div>
         </div>
       )}
-      {drilldownGroup ? (
+      {drilldownMeta ? (
         <Modal
-          title={`Danh sách Người nước ngoài — ${drilldownGroup.label}`}
-          onClose={() => setDrilldownGroup(null)}
-          maxWidth={900}
+          title={drilldownMeta.title}
+          onClose={() => setDrilldownMeta(null)}
+          maxWidth={960}
           footer={
             <>
               <button type="button" className="btn btn-secondary" onClick={() => window.print()}>
@@ -689,10 +893,10 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
               </button>
               {hasPerm(user, 'export') ? (
                 <button type="button" className="btn btn-primary" onClick={handleExportDrilldownList}>
-                  <Download size={15} /> Xuất CSV danh sách mốc này
+                  <Download size={15} /> Xuất CSV danh sách này
                 </button>
               ) : null}
-              <button type="button" className="btn btn-secondary" onClick={() => setDrilldownGroup(null)}>
+              <button type="button" className="btn btn-secondary" onClick={() => setDrilldownMeta(null)}>
                 Đóng
               </button>
             </>
@@ -700,8 +904,8 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
         >
           <div style={{ marginBottom: 12, fontSize: 13, color: '#415545' }}>
             Phạm vi: <strong>{selectedAreaName}</strong> • Tìm thấy{' '}
-            <strong>{drilldownItems.length}</strong> hồ sơ Người nước ngoài đang quản lý thuộc nhóm{' '}
-            <strong>{drilldownGroup.label}</strong>.
+            <strong>{drilldownItems.length}</strong> hồ sơ Người nước ngoài thuộc{' '}
+            <strong>{drilldownMeta.subtitle}</strong>.
           </div>
 
           <div className="table-wrap">
@@ -710,8 +914,9 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
                 <tr>
                   <th>Họ và tên</th>
                   <th>Quốc tịch / Hộ chiếu</th>
+                  <th>Ký hiệu &amp; Giấy tờ NNN</th>
                   <th>Địa bàn / Cơ sở</th>
-                  <th>Ngày đến → Hết hạn</th>
+                  <th>Ngày đến → Hạn địa bàn</th>
                   <th>Số ngày cư trú</th>
                   <th>Tình trạng hạn</th>
                 </tr>
@@ -719,14 +924,14 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
               <tbody>
                 {drilldownLoading ? (
                   <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                    <td colSpan={7} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
                       Đang tải danh sách chi tiết...
                     </td>
                   </tr>
                 ) : drilldownItems.length === 0 ? (
                   <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
-                      Không có hồ sơ Người nước ngoài nào thuộc mốc thời hạn này.
+                    <td colSpan={7} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                      Không có hồ sơ Người nước ngoài nào phù hợp.
                     </td>
                   </tr>
                 ) : (
@@ -735,7 +940,7 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
                       key={r.id}
                       className="clickable-row"
                       onClick={() => {
-                        setDrilldownGroup(null);
+                        setDrilldownMeta(null);
                         if (onOpenResident) onOpenResident(r.id);
                       }}
                     >
@@ -743,6 +948,20 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
                       <td>
                         <div>{r.nationality}</div>
                         <div style={{ fontSize: 11.5, color: '#647868' }}>{r.id_number}</div>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+                          {r.visa_symbol ? (
+                            <span className="badge badge-foreigner">{r.visa_symbol}</span>
+                          ) : null}
+                          <span style={{ fontWeight: 600, fontSize: 12 }}>
+                            {r.entry_doc_type || '—'}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 11, color: '#647868', marginTop: 2 }}>
+                          {r.visa_number || ''}
+                          {r.visa_expiry_date ? ` • Hạn: ${formatDate(r.visa_expiry_date)}` : ''}
+                        </div>
                       </td>
                       <td>
                         <div>{r.area}</div>

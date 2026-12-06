@@ -5,10 +5,12 @@ import Modal from '../components/Modal.jsx';
 import DateInput from '../components/DateInput.jsx';
 import {
   DECLARATION_STATUSES,
+  ENTRY_DOC_TYPES,
   FOREIGNER_CATEGORIES,
   FOREIGNER_STAY_GROUPS,
   RESIDENCE_STATUSES,
   RESIDENCE_TYPES,
+  VISA_SYMBOLS,
   WORK_PERMIT_STATUSES,
 } from '../utils/constants.js';
 import {
@@ -91,6 +93,8 @@ export default function ResidentsPage({
       search: '',
       subject_type: 'ALL',
       foreigner_category: 'ALL',
+      visa_symbol: 'ALL',
+      entry_doc_type: 'ALL',
       work_permit_status: 'ALL',
       residence_type: 'ALL',
       residence_status: 'ALL',
@@ -277,6 +281,39 @@ export default function ResidentsPage({
             </div>
 
             <div className="filter-group">
+              <label className="filter-label">Loại giấy tờ (NNN)</label>
+              <select
+                className="select"
+                value={filters.entry_doc_type || 'ALL'}
+                onChange={(e) => updateFilter({ entry_doc_type: e.target.value })}
+              >
+                <option value="ALL">Tất cả giấy tờ</option>
+                {ENTRY_DOC_TYPES.map((dt) => (
+                  <option key={dt} value={dt}>
+                    {dt}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="filter-group">
+              <label className="filter-label">Ký hiệu thị thực</label>
+              <select
+                className="select"
+                value={filters.visa_symbol || 'ALL'}
+                onChange={(e) => updateFilter({ visa_symbol: e.target.value })}
+              >
+                <option value="ALL">Tất cả 26 ký hiệu</option>
+                <option value="CHUA_GAN">Chưa gắn ký hiệu</option>
+                {VISA_SYMBOLS.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.code}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="filter-group">
               <label className="filter-label">GPLĐ (NNN)</label>
               <select
                 className="select"
@@ -453,7 +490,8 @@ export default function ResidentsPage({
                   Họ và tên <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
                 </th>
                 <th>Đối tượng / Quốc tịch</th>
-                <th>CCCD / Hộ chiếu / Visa</th>
+                <th>CCCD / Hộ chiếu / Giấy tờ NNN</th>
+                {currentSubject !== 'vietnamese' ? <th>Ký hiệu thị thực</th> : null}
                 <th className="sortable" onClick={() => toggleSort('residence_type')}>
                   Loại cư trú <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
                 </th>
@@ -480,7 +518,7 @@ export default function ResidentsPage({
                 <tr>
                   <td
                     colSpan={
-                      (showSelectCol ? 1 : 0) + (currentSubject !== 'vietnamese' ? 10 : 9)
+                      (showSelectCol ? 1 : 0) + (currentSubject !== 'vietnamese' ? 11 : 9)
                     }
                     style={{ textAlign: 'center', padding: 26, color: '#647868' }}
                   >
@@ -491,7 +529,7 @@ export default function ResidentsPage({
                 <tr>
                   <td
                     colSpan={
-                      (showSelectCol ? 1 : 0) + (currentSubject !== 'vietnamese' ? 10 : 9)
+                      (showSelectCol ? 1 : 0) + (currentSubject !== 'vietnamese' ? 11 : 9)
                     }
                     style={{ textAlign: 'center', padding: 26, color: '#647868' }}
                   >
@@ -537,11 +575,40 @@ export default function ResidentsPage({
                       <td>
                         <div style={{ fontWeight: 500 }}>{r.id_number}</div>
                         <div style={{ fontSize: 11.5, color: '#647868' }}>
-                          {r.subject_type === 'foreigner'
-                            ? `${r.visa_type || 'Hộ chiếu'}${r.visa_number ? ` • ${r.visa_number}` : ''}`
-                            : r.id_type}
+                          {r.subject_type === 'foreigner' ? (
+                            <>
+                              <div>
+                                {r.entry_doc_type || r.visa_type || 'Hộ chiếu'}
+                                {r.visa_number ? ` • ${r.visa_number}` : ''}
+                              </div>
+                              {r.visa_issue_date || r.visa_expiry_date ? (
+                                <div style={{ fontSize: 11, color: '#546858' }}>
+                                  {r.visa_issue_date ? `Cấp: ${formatDate(r.visa_issue_date)}` : ''}
+                                  {r.visa_issue_date && r.visa_expiry_date ? ' • ' : ''}
+                                  {r.visa_expiry_date ? `Hạn: ${formatDate(r.visa_expiry_date)}` : ''}
+                                </div>
+                              ) : null}
+                            </>
+                          ) : (
+                            r.id_type
+                          )}
                         </div>
                       </td>
+                      {currentSubject !== 'vietnamese' ? (
+                        <td>
+                          {r.subject_type === 'foreigner' ? (
+                            r.visa_symbol ? (
+                              <span className="badge badge-foreigner" style={{ fontWeight: 700 }}>
+                                {r.visa_symbol}
+                              </span>
+                            ) : (
+                              <span className="badge badge-neutral">Chưa gắn</span>
+                            )
+                          ) : (
+                            <span style={{ color: '#94a396' }}>—</span>
+                          )}
+                        </td>
+                      ) : null}
                       <td>
                         <span className="badge badge-type">{r.residence_type}</span>
                       </td>

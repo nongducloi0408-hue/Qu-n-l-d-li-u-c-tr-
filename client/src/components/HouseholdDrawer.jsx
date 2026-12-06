@@ -63,8 +63,19 @@ export default function HouseholdDrawer({
   };
 
   return (
-    <div className="overlay-backdrop" onClick={onClose}>
-      <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="overlay-backdrop"
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="drawer-panel"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="drawer-header">
           <div>
             <h3>Chi tiết Hộ / Cơ sở lưu trú (Tầng 3)</h3>

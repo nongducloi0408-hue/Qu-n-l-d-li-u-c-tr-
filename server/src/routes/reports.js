@@ -4,7 +4,15 @@ import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
 import { buildAreaFilter, requirePermission } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { buildCsv, enrichResident, FOREIGNER_CATEGORIES, FOREIGNER_STAY_GROUPS } from '../utils/status.js';
+import {
+  buildCsv,
+  diffDaysFromToday,
+  enrichResident,
+  ENTRY_DOC_TYPES,
+  FOREIGNER_CATEGORIES,
+  FOREIGNER_STAY_GROUPS,
+  VISA_SYMBOLS,
+} from '../utils/status.js';
 
 const router = express.Router();
 
@@ -147,6 +155,61 @@ async function buildReportData(user, query) {
     };
   });
 
+  // 4c. Thống kê Người nước ngoài theo Ký hiệu thị thực (26 ký hiệu chuẩn)
+  const byVisaSymbol = VISA_SYMBOLS.map((sym) => {
+    const list = activeForeigners.filter((x) => x.visa_symbol === sym.code);
+    return {
+      code: sym.code,
+      description: sym.description,
+      count: list.length,
+      percentage: activeForeigners.length
+        ? Math.round((list.length / activeForeigners.length) * 1000) / 10
+        : 0,
+      valid: list.filter((x) => x.validity_status === 'valid' || x.validity_status === 'no_expiry').length,
+      expiring: list.filter((x) => x.validity_status === 'expiring').length,
+      expired: list.filter((x) => x.validity_status === 'expired').length,
+    };
+  });
+  const unassignedVisaSymList = activeForeigners.filter((x) => !x.visa_symbol);
+  if (unassignedVisaSymList.length > 0) {
+    byVisaSymbol.push({
+      code: 'CHUA_GAN',
+      description: 'Chưa gắn ký hiệu thị thực (hoặc Thẻ tạm trú / Miễn thị thực chưa ghi ký hiệu)',
+      count: unassignedVisaSymList.length,
+      percentage: activeForeigners.length
+        ? Math.round((unassignedVisaSymList.length / activeForeigners.length) * 1000) / 10
+        : 0,
+      valid: unassignedVisaSymList.filter((x) => x.validity_status === 'valid' || x.validity_status === 'no_expiry').length,
+      expiring: unassignedVisaSymList.filter((x) => x.validity_status === 'expiring').length,
+      expired: unassignedVisaSymList.filter((x) => x.validity_status === 'expired').length,
+    });
+  }
+
+  // 4d. Thống kê theo Loại & Thời hạn Thẻ tạm trú / Thị thực / Miễn thị thực
+  const byEntryDocType = [...ENTRY_DOC_TYPES, 'Chưa phân loại'].map((docType) => {
+    const list = activeForeigners.filter((x) =>
+      docType === 'Chưa phân loại' ? !x.entry_doc_type : x.entry_doc_type === docType
+    );
+    const docStatuses = list.map((x) => {
+      if (!x.visa_expiry_date) return 'no_expiry';
+      const d = diffDaysFromToday(x.visa_expiry_date);
+      if (d === null) return 'no_expiry';
+      if (d < 0) return 'expired';
+      if (d <= 30) return 'expiring';
+      return 'valid';
+    });
+    return {
+      doc_type: docType,
+      count: list.length,
+      percentage: activeForeigners.length
+        ? Math.round((list.length / activeForeigners.length) * 1000) / 10
+        : 0,
+      valid: docStatuses.filter((s) => s === 'valid' || s === 'no_expiry').length,
+      expiring: docStatuses.filter((s) => s === 'expiring').length,
+      expired: docStatuses.filter((s) => s === 'expired').length,
+    };
+  });
+
   // 5. Thống kê Hộ & Cơ sở lưu trú theo Loại hình và Trẻ em ở cùng
   const hhTypeMap = new Map();
   for (const h of households) {
@@ -279,6 +342,8 @@ async function buildReportData(user, query) {
     byTypeAndValidity,
     byForeignerCategory,
     byForeignerStayDuration,
+    byVisaSymbol,
+    byEntryDocType,
     byNationality,
     byChildNationality,
     byAgeAndGender,
@@ -324,6 +389,61 @@ router.get(
 
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="thong-ke-thoi-han-cu-tru-nnn.csv"');
+      return res.send(csv);
+    }
+
+    if (exportType === 'visa_symbol') {
+      const csv = buildCsv(
+        [
+          {
+            key: 'code',
+            label: 'Ký hiệu thị thực',
+            accessor: (r) => (r.code === 'CHUA_GAN' ? 'Chưa gắn ký hiệu' : r.code),
+          },
+          { key: 'description', label: 'Ý nghĩa / Đối tượng cấp' },
+          { key: 'count', label: 'Số lượng Người nước ngoài' },
+          { key: 'percentage', label: 'Tỷ lệ (%)', accessor: (r) => `${r.percentage}%` },
+          { key: 'valid', label: 'Còn hạn' },
+          { key: 'expiring', label: 'Sắp hết hạn (30 ngày)' },
+          { key: 'expired', label: 'Đã quá hạn' },
+        ],
+        data.byVisaSymbol
+      );
+
+      await logAudit({
+        user: req.user,
+        action: 'EXPORT',
+        entityType: 'report',
+        entityLabel: 'Xuất CSV Thống kê Người nước ngoài theo Ký hiệu thị thực',
+      });
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="thong-ke-ky-hieu-thi-thuc.csv"');
+      return res.send(csv);
+    }
+
+    if (exportType === 'entry_doc_type') {
+      const csv = buildCsv(
+        [
+          { key: 'doc_type', label: 'Loại giấy tờ (Thẻ TT / Thị thực / Miễn TT)' },
+          { key: 'count', label: 'Số lượng Người nước ngoài' },
+          { key: 'percentage', label: 'Tỷ lệ (%)', accessor: (r) => `${r.percentage}%` },
+          { key: 'valid', label: 'Còn hạn' },
+          { key: 'expiring', label: 'Sắp hết hạn (30 ngày)' },
+          { key: 'expired', label: 'Đã quá hạn' },
+        ],
+        data.byEntryDocType
+      );
+
+      await logAudit({
+        user: req.user,
+        action: 'EXPORT',
+        entityType: 'report',
+        entityLabel: 'Xuất CSV Thống kê theo Loại giấy tờ nhập cảnh/cư trú NNN',
+      });
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="thong-ke-loai-giay-to-nnn.csv"');
       return res.send(csv);
     }
 

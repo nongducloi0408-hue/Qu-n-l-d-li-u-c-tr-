@@ -31,6 +31,7 @@ export default function DashboardPage({
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [showAllVisaSymbols, setShowAllVisaSymbols] = useState(false);
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -62,10 +63,16 @@ export default function DashboardPage({
     bySubjectType,
     byForeignerCategory = [],
     byForeignerStayDuration = [],
+    byVisaSymbol = [],
+    byEntryDocType = [],
     byArea,
     monthlyTrend,
     alerts,
   } = data;
+
+  const visibleVisaSymbols = showAllVisaSymbols
+    ? byVisaSymbol
+    : byVisaSymbol.filter((s) => s.count > 0);
 
   const kpiCards = [
     {
@@ -340,6 +347,133 @@ export default function DashboardPage({
         </div>
       </div>
 
+      <div className="charts-grid" style={{ marginBottom: 20 }}>
+        <div className="card chart-col-6">
+          <div className="card-header">
+            <h2 className="card-title">
+              <Globe size={18} color="#1B5E20" />
+              Người nước ngoài theo Ký hiệu thị thực
+            </h2>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowAllVisaSymbols((prev) => !prev)}
+            >
+              {showAllVisaSymbols ? 'Chỉ hiện đang có NNN' : 'Xem đủ 26 ký hiệu'}
+            </button>
+          </div>
+          <div className="table-wrap" style={{ maxHeight: 340, overflowY: 'auto' }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Ký hiệu</th>
+                  <th>Ý nghĩa</th>
+                  <th>Số NNN</th>
+                  <th>Cảnh báo</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleVisaSymbols.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} style={{ textAlign: 'center', padding: 18, color: '#647868' }}>
+                      Chưa có hồ sơ Người nước ngoài gắn ký hiệu thị thực.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleVisaSymbols.map((sym) => (
+                    <tr
+                      key={sym.code}
+                      className="clickable-row"
+                      onClick={() =>
+                        onNavigateResidents({
+                          subject_type: 'foreigner',
+                          visa_symbol: sym.code,
+                          area_id: quickArea,
+                        })
+                      }
+                    >
+                      <td>
+                        <span className="badge badge-foreigner" style={{ fontWeight: 800 }}>
+                          {sym.code}
+                        </span>
+                      </td>
+                      <td style={{ fontSize: 12, color: '#415545', maxWidth: 260 }}>{sym.description}</td>
+                      <td style={{ fontWeight: 700, color: '#1B5E20' }}>{sym.count}</td>
+                      <td>
+                        {sym.expired > 0 ? (
+                          <span className="badge badge-danger">{sym.expired} quá hạn</span>
+                        ) : sym.expiring > 0 ? (
+                          <span className="badge badge-warning">{sym.expiring} sắp hết</span>
+                        ) : (
+                          <span className="badge badge-neutral">0</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="card chart-col-6">
+          <div className="card-header">
+            <h2 className="card-title">
+              <Clock size={18} color="#F57F17" />
+              Thời hạn Thẻ tạm trú / Thị thực / Miễn thị thực
+            </h2>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Loại giấy tờ</th>
+                  <th>Tổng NNN</th>
+                  <th>Còn hạn</th>
+                  <th>Sắp hết (≤30n)</th>
+                  <th>Quá hạn</th>
+                </tr>
+              </thead>
+              <tbody>
+                {byEntryDocType
+                  .filter((d) => d.doc_type !== 'Chưa phân loại' || d.count > 0)
+                  .map((doc) => (
+                    <tr
+                      key={doc.doc_type}
+                      className={doc.doc_type !== 'Chưa phân loại' ? 'clickable-row' : ''}
+                      onClick={() => {
+                        if (doc.doc_type !== 'Chưa phân loại') {
+                          onNavigateResidents({
+                            subject_type: 'foreigner',
+                            entry_doc_type: doc.doc_type,
+                            area_id: quickArea,
+                          });
+                        }
+                      }}
+                    >
+                      <td style={{ fontWeight: 700, color: '#1B5E20' }}>{doc.doc_type}</td>
+                      <td style={{ fontWeight: 700 }}>{doc.count}</td>
+                      <td>
+                        <span className="badge badge-valid">{doc.valid}</span>
+                      </td>
+                      <td>
+                        <span className={doc.expiring > 0 ? 'badge badge-warning' : 'badge badge-neutral'}>
+                          {doc.expiring}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={doc.expired > 0 ? 'badge badge-danger' : 'badge badge-neutral'}>
+                          {doc.expired}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
       <div className="card">
         <div className="card-header">
           <h2 className="card-title">
@@ -396,8 +530,11 @@ export default function DashboardPage({
                     </td>
                     <td>
                       <div style={{ fontWeight: 500 }}>{r.id_number}</div>
-                      {r.visa_number ? (
-                        <div style={{ fontSize: 11.5, color: '#647868' }}>Visa: {r.visa_number}</div>
+                      {r.subject_type === 'foreigner' && (r.visa_symbol || r.entry_doc_type || r.visa_number) ? (
+                        <div style={{ fontSize: 11.5, color: '#647868' }}>
+                          {r.visa_symbol ? `[${r.visa_symbol}] ` : ''}
+                          {r.entry_doc_type || 'Giấy tờ'}: {r.visa_number || '—'}
+                        </div>
                       ) : null}
                     </td>
                     <td>
