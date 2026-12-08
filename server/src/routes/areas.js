@@ -1,5 +1,5 @@
 import express from 'express';
-import { execute, queryAll, queryOne, runTransaction } from '../db/adapter.js';
+import { execute, isPostgres, queryAll, queryOne, runTransaction } from '../db/adapter.js';
 import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
 import { hasPermission, requireAnyPermission, requirePermission } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
@@ -281,6 +281,270 @@ router.delete(
     });
 
     res.json({ message: 'Đã xóa khu vực địa bàn.' });
+  })
+);
+
+function normalizeAreaKey(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function makeAutoAreaCode(name, usedCodes, seqRef) {
+  const ascii = normalizeAreaKey(name).toUpperCase();
+  const numMatch = ascii.match(/(\d+)/);
+  let base = '';
+  if (ascii.includes('TO DAN PHO') || ascii.includes('TDP')) {
+    base = numMatch ? `TDP-${numMatch[1].padStart(2, '0')}` : 'TDP';
+  } else if (ascii.startsWith('TO ')) {
+    base = numMatch ? `TO-${numMatch[1].padStart(2, '0')}` : 'TO';
+  } else if (numMatch) {
+    base = `KV-${numMatch[1].padStart(2, '0')}`;
+  } else {
+    const letters = ascii
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((w) => w[0])
+      .join('')
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 6);
+    base = letters || 'KV';
+  }
+  if (!usedCodes.has(base)) {
+    usedCodes.add(base);
+    return base;
+  }
+  let idx = seqRef.value;
+  while (true) {
+    const candidate = `${base}-${idx}`;
+    idx++;
+    if (!usedCodes.has(candidate)) {
+      seqRef.value = idx;
+      usedCodes.add(candidate);
+      return candidate;
+    }
+  }
+}
+
+router.post(
+  '/check-duplicates',
+  requireAnyPermission(['manage_areas', 'manage_users']),
+  asyncHandler(async (req, res) => {
+    const rawNames = Array.isArray(req.body?.names)
+      ? req.body.names
+      : Array.isArray(req.body?.rows)
+      ? req.body.rows.map((r) => r?.name || r?.area_name || '')
+      : [];
+
+    const existingAreas = await queryAll(
+      'SELECT id, name, code, description, sort_order, is_active FROM areas'
+    );
+    const byKey = new Map();
+    for (const a of existingAreas) {
+      if (a.name) byKey.set(normalizeAreaKey(a.name), a);
+    }
+
+    const duplicates = [];
+    const seen = new Set();
+    for (const rawName of rawNames) {
+      const clean = String(rawName || '').trim();
+      const key = normalizeAreaKey(clean);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const hit = byKey.get(key);
+      if (hit) {
+        duplicates.push({
+          key,
+          inputName: clean,
+          id: hit.id,
+          name: hit.name,
+          code: hit.code,
+          description: hit.description || '',
+          is_active: Boolean(hit.is_active),
+        });
+      }
+    }
+
+    res.json({ duplicates });
+  })
+);
+
+router.post(
+  '/import-excel',
+  requireAnyPermission(['manage_areas', 'manage_users']),
+  asyncHandler(async (req, res) => {
+    const {
+      rows = [],
+      duplicateMode = 'skip',
+      fileName = '',
+      sheetName = '',
+    } = req.body || {};
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return res.status(400).json({ message: 'Không có dòng dữ liệu Địa bàn nào để nhập từ file Excel.' });
+    }
+    if (rows.length > 5000) {
+      return res.status(400).json({ message: 'Mỗi đợt nhập Excel tối đa 5.000 dòng để đảm bảo hiệu năng.' });
+    }
+
+    const cleanDupMode = duplicateMode === 'overwrite' ? 'overwrite' : 'skip';
+    const existingAreas = await queryAll(
+      'SELECT id, name, code, sort_order, description, is_active FROM areas ORDER BY sort_order ASC, id ASC'
+    );
+
+    const existingByKey = new Map();
+    const usedCodes = new Set();
+    let maxSortOrder = 0;
+    for (const a of existingAreas) {
+      if (a.name) existingByKey.set(normalizeAreaKey(a.name), a);
+      if (a.code) usedCodes.add(String(a.code).trim().toUpperCase());
+      if (Number(a.sort_order || 0) > maxSortOrder) maxSortOrder = Number(a.sort_order || 0);
+    }
+
+    const seqRef = { value: existingAreas.length + 1 };
+    const now = getNowTimestamp();
+    const toInsert = [];
+    const toUpdate = [];
+    const errors = [];
+    let skippedCount = 0;
+    const seenInFile = new Set();
+
+    for (let idx = 0; idx < rows.length; idx++) {
+      const raw = rows[idx] || {};
+      const rowNum = Number(raw.rowNumber || idx + 2);
+      const name = String(raw.name || raw.area_name || '').trim();
+      const rawCode = String(raw.code || raw.area_code || '').trim().toUpperCase();
+      const description = String(raw.description || raw.notes || '').trim();
+      const isActive =
+        raw.is_active === false ||
+        raw.is_active === 0 ||
+        String(raw.is_active || '').trim() === '0' ||
+        normalizeAreaKey(raw.is_active) === 'an' ||
+        normalizeAreaKey(raw.is_active) === 'tam an'
+          ? 0
+          : 1;
+
+      if (!name) {
+        errors.push({
+          rowNumber: rowNum,
+          name: '',
+          message: 'Thiếu Tên khu vực / địa bàn.',
+        });
+        continue;
+      }
+
+      const key = normalizeAreaKey(name);
+      if (seenInFile.has(key)) {
+        skippedCount++;
+        continue;
+      }
+      seenInFile.add(key);
+
+      const existing = existingByKey.get(key);
+      if (existing) {
+        if (cleanDupMode === 'skip') {
+          skippedCount++;
+          continue;
+        }
+        let nextCode = existing.code;
+        if (rawCode && rawCode !== String(existing.code || '').trim().toUpperCase() && !usedCodes.has(rawCode)) {
+          usedCodes.add(rawCode);
+          nextCode = rawCode;
+        }
+        toUpdate.push({
+          id: existing.id,
+          name,
+          code: nextCode,
+          description: description || existing.description || '',
+          is_active: raw.is_active !== undefined ? isActive : Number(existing.is_active ? 1 : 0),
+        });
+      } else {
+        maxSortOrder += 1;
+        let finalCode = rawCode;
+        if (!finalCode || usedCodes.has(finalCode)) {
+          finalCode = makeAutoAreaCode(finalCode || name, usedCodes, seqRef);
+        } else {
+          usedCodes.add(finalCode);
+        }
+        toInsert.push({
+          name,
+          code: finalCode,
+          sort_order: Number.isFinite(Number(raw.sort_order)) && Number(raw.sort_order) > 0
+            ? Number(raw.sort_order)
+            : maxSortOrder,
+          is_active: isActive,
+          description,
+        });
+      }
+    }
+
+    const pg = isPostgres();
+    const BATCH_SIZE = 250;
+    let insertedCount = 0;
+    let updatedCount = 0;
+
+    await runTransaction(async () => {
+      if (toInsert.length > 0) {
+        if (pg) {
+          for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
+            const batch = toInsert.slice(i, i + BATCH_SIZE);
+            const rowTuple = '(?, ?, ?, ?, ?, ?, ?)';
+            const valuesSql = batch.map(() => rowTuple).join(', ');
+            const params = [];
+            for (const p of batch) {
+              params.push(p.name, p.code, p.sort_order, p.is_active, p.description, now, now);
+            }
+            await queryAll(
+              `INSERT INTO areas (name, code, sort_order, is_active, description, created_at, updated_at)
+               VALUES ${valuesSql} RETURNING id`,
+              params
+            );
+            insertedCount += batch.length;
+          }
+        } else {
+          for (const p of toInsert) {
+            await execute(
+              `INSERT INTO areas (name, code, sort_order, is_active, description, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              [p.name, p.code, p.sort_order, p.is_active, p.description, now, now]
+            );
+            insertedCount++;
+          }
+        }
+      }
+
+      for (const u of toUpdate) {
+        await execute(
+          `UPDATE areas
+           SET name = ?, code = ?, description = ?, is_active = ?, updated_at = ?
+           WHERE id = ?`,
+          [u.name, u.code, u.description, u.is_active, now, u.id]
+        );
+        updatedCount++;
+      }
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'IMPORT_EXCEL',
+      entityType: 'area',
+      entityLabel: `Nhập Excel ${insertedCount + updatedCount} địa bàn${fileName ? ` (${fileName})` : ''}`,
+      details: `Sheet: ${sheetName || 'N/A'} | Thêm mới: ${insertedCount} | Cập nhật đè: ${updatedCount} | Bỏ qua trùng: ${skippedCount} | Lỗi: ${errors.length}`,
+    });
+
+    res.json({
+      insertedCount,
+      updatedCount,
+      skippedCount,
+      errorCount: errors.length,
+      errors,
+      message: `Hoàn tất nhập Excel Địa bàn: Thêm mới ${insertedCount}, cập nhật ${updatedCount}, bỏ qua ${skippedCount}, lỗi ${errors.length}.`,
+    });
   })
 );
 

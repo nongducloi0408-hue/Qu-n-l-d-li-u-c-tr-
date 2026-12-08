@@ -3,9 +3,11 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  Download,
   Edit3,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   Lock,
   MapPin,
   Plus,
@@ -17,9 +19,10 @@ import {
 import { apiRequest } from '../api/client.js';
 import Modal from '../components/Modal.jsx';
 import { PERMISSION_LABELS } from '../utils/constants.js';
+import { downloadAreasExcelTemplate } from '../utils/excelImport.js';
 import { formatDateTime, hasPerm } from '../utils/format.js';
 
-export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasChanged }) {
+export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasChanged, onOpenExcelImport }) {
   const canUsers = Boolean(user?.isAdmin);
   const canAreas = Boolean(user?.isAdmin || hasPerm(user, 'manage_areas'));
 
@@ -766,9 +769,24 @@ export default function AdminPage({ user, syncVersion, onUsersChanged, onAreasCh
             <div style={{ fontSize: 13, color: '#415545' }}>
               Thêm, sửa tên, ẩn/hiện hoặc sắp xếp số lượng khu vực địa bàn không giới hạn. Mọi bộ lọc và báo cáo sẽ cập nhật tự động.
             </div>
-            <button type="button" className="btn btn-primary" onClick={openCreateArea}>
-              <Plus size={16} /> Thêm địa bàn mới
-            </button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => downloadAreasExcelTemplate()}
+                title="Tải file Excel mẫu nhập Khu vực Địa bàn"
+              >
+                <Download size={16} /> Tải mẫu Excel Địa bàn
+              </button>
+              {onOpenExcelImport ? (
+                <button type="button" className="btn btn-secondary" onClick={onOpenExcelImport}>
+                  <FileSpreadsheet size={16} /> Nhập Excel Địa bàn
+                </button>
+              ) : null}
+              <button type="button" className="btn btn-primary" onClick={openCreateArea}>
+                <Plus size={16} /> Thêm địa bàn mới
+              </button>
+            </div>
           </div>
           {selectedAreaIds.length > 0 ? (
             <div className="bulk-action-bar">

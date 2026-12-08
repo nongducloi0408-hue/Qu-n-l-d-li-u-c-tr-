@@ -462,6 +462,7 @@ router.post(
       duplicateMode = 'skip',
       defaultAreaId = null,
       autoCreateAreas = false,
+      autoCreateAccommodations = false,
       fileName = '',
       sheetName = '',
     } = req.body || {};
@@ -482,6 +483,9 @@ router.post(
 
     const canAutoCreateArea = Boolean(
       autoCreateAreas && (req.user.isAdmin || hasPermission(req.user, 'manage_areas'))
+    );
+    const canAutoCreateAccommodation = Boolean(
+      autoCreateAccommodations && (req.user.isAdmin || hasPermission(req.user, 'create'))
     );
 
     const allAreas = await queryAll('SELECT id, name, code, sort_order FROM areas ORDER BY sort_order ASC, id ASC');
@@ -540,14 +544,51 @@ router.post(
       }
     }
 
-    const allHouseholds = await queryAll('SELECT id, code, name, area_id FROM households');
+    const allHouseholds = await queryAll('SELECT id, code, name, area_id, address FROM households');
     const hhById = new Map();
     const hhByKey = new Map();
+    const hhByNameAndArea = new Map();
+    const hhByNameAndAddr = new Map();
+    const usedHhCodes = new Set();
     for (const h of allHouseholds) {
       hhById.set(Number(h.id), h);
-      if (h.code) hhByKey.set(normalizeAreaLookupKey(h.code), h);
-      if (h.name) hhByKey.set(normalizeAreaLookupKey(h.name), h);
+      if (h.code) {
+        const cleanCode = String(h.code).trim().toUpperCase();
+        usedHhCodes.add(cleanCode);
+        hhByKey.set(normalizeAreaLookupKey(h.code), h);
+      }
+      if (h.name) {
+        const nk = normalizeAreaLookupKey(h.name);
+        hhByKey.set(nk, h);
+        if (h.area_id) hhByNameAndArea.set(`${nk}||${h.area_id}`, h);
+        if (h.address) hhByNameAndAddr.set(`${nk}||${normalizeAreaLookupKey(h.address)}`, h);
+      }
     }
+    let autoHhCodeSeq = allHouseholds.length + 1;
+    const nextHhCode = () => {
+      while (true) {
+        const cand = `CSLT-${String(autoHhCodeSeq).padStart(4, '0')}`;
+        autoHhCodeSeq++;
+        if (!usedHhCodes.has(cand)) {
+          usedHhCodes.add(cand);
+          return cand;
+        }
+      }
+    };
+    const inferAutoHhType = (name = '') => {
+      const s = normalizeAreaLookupKey(name);
+      if (s.includes('khach san') || s.includes('hotel')) return 'Khách sạn';
+      if (s.includes('nha nghi') || /\bnn\b/.test(s)) return 'Nhà nghỉ';
+      if (s.includes('ky tuc xa') || /\bktx\b/.test(s) || s.includes('noi tru')) return 'Ký túc xá';
+      if (s.includes('benh vien')) return 'Bệnh viện';
+      if (s.includes('nha tro') || s.includes('xom tro') || s.includes('phong tro')) return 'Nhà trọ / Cho thuê';
+      if (s.includes('can ho') || s.includes('cho thue')) return 'Căn hộ cho thuê';
+      if (s.includes('chung cu') || s.includes('tecco') || s.includes('teco') || s.includes('elite')) return 'Chung cư';
+      if (s.includes('ho gia dinh') || s.includes('nha rieng') || /^ho\s+/.test(s)) return 'Hộ gia đình';
+      return 'Cơ sở lưu trú khác';
+    };
+    const pendingNewHouseholds = [];
+    const pendingHhByTempKey = new Map();
 
     const candidateIds = Array.from(
       new Set(
@@ -662,14 +703,48 @@ router.post(
         continue;
       }
 
+      const accommInputName = String(raw.household_name || raw.accommodation_name || '').trim();
       let resolvedHh = null;
+      let hhTempKey = '';
       if (raw.household_id && hhById.has(Number(raw.household_id))) {
         resolvedHh = hhById.get(Number(raw.household_id));
-      } else if (raw.household_name) {
-        resolvedHh = hhByKey.get(normalizeAreaLookupKey(raw.household_name)) || null;
+      } else if (accommInputName) {
+        const nk = normalizeAreaLookupKey(accommInputName);
+        const ak = normalizeAreaLookupKey(address);
+        resolvedHh =
+          (ak ? hhByNameAndAddr.get(`${nk}||${ak}`) : null) ||
+          hhByNameAndArea.get(`${nk}||${resolvedArea.id}`) ||
+          hhByKey.get(nk) ||
+          null;
       }
       if (resolvedHh && !canAccessArea(req.user, resolvedHh.area_id)) {
         resolvedHh = null;
+      }
+      if (!resolvedHh && canAutoCreateAccommodation && accommInputName) {
+        const nk = normalizeAreaLookupKey(accommInputName);
+        hhTempKey = `${nk}||${resolvedArea.id}`;
+        if (!pendingHhByTempKey.has(hhTempKey)) {
+          const hhPhone =
+            subjectType === 'foreigner'
+              ? String(raw.sponsor_phone || raw.phone || '').trim()
+              : String(raw.phone || '').trim();
+          const newHh = {
+            tempKey: hhTempKey,
+            code: nextHhCode(),
+            name: accommInputName,
+            type: inferAutoHhType(accommInputName),
+            head_name: String(raw.sponsor_name || accommInputName).trim(),
+            representative_name: String(raw.sponsor_name || accommInputName).trim(),
+            head_phone: hhPhone,
+            area_id: resolvedArea.id,
+            address,
+            registered_date: normalizeDateToIso(raw.registration_date) || today,
+            status: 'Đang hoạt động',
+            notes: 'Tự động tạo từ file Excel nhập nhân khẩu',
+          };
+          pendingHhByTempKey.set(hhTempKey, newHh);
+          pendingNewHouseholds.push(newHh);
+        }
       }
 
       const cleanRegDate = normalizeDateToIso(raw.registration_date) || today;
@@ -780,6 +855,7 @@ router.post(
         rowNum,
         subjectType,
         household_id: resolvedHh ? resolvedHh.id : null,
+        hhTempKey,
         full_name: fullName,
         dob: cleanDob,
         gender: String(raw.gender || 'Nam').trim() || 'Nam',
@@ -861,8 +937,111 @@ router.post(
     const BATCH_SIZE = 100;
     let insertedCount = 0;
     let updatedCount = 0;
+    const createdAccommodations = [];
 
     await runTransaction(async () => {
+      if (pendingNewHouseholds.length > 0) {
+        const createdHhIdByTempKey = new Map();
+        if (pg) {
+          const HH_BATCH = 250;
+          for (let i = 0; i < pendingNewHouseholds.length; i += HH_BATCH) {
+            const batch = pendingNewHouseholds.slice(i, i + HH_BATCH);
+            const rowTuple = `(${new Array(21).fill('?').join(', ')})`;
+            const valuesSql = batch.map(() => rowTuple).join(', ');
+            const params = [];
+            for (const h of batch) {
+              params.push(
+                h.code,
+                h.name,
+                h.type,
+                h.head_name,
+                h.head_phone,
+                h.area_id,
+                h.address,
+                null,
+                0,
+                0,
+                '[]',
+                '',
+                h.representative_name,
+                h.registered_date,
+                null,
+                h.status,
+                h.notes,
+                req.user.id,
+                req.user.id,
+                now,
+                now
+              );
+            }
+            const insertedRows = await queryAll(
+              `INSERT INTO households (
+                code, name, type, head_name, head_phone, area_id, address, capacity,
+                has_children, children_count, children_json,
+                management_unit, representative_name, registered_date, locked_date, status,
+                notes, created_by, updated_by, created_at, updated_at
+              ) VALUES ${valuesSql} RETURNING id`,
+              params
+            );
+            for (let k = 0; k < batch.length; k++) {
+              const newId = insertedRows[k]?.id;
+              if (newId) {
+                createdHhIdByTempKey.set(batch[k].tempKey, newId);
+                createdAccommodations.push(batch[k].name);
+              }
+            }
+          }
+        } else {
+          for (const h of pendingNewHouseholds) {
+            const insHh = await execute(
+              `INSERT INTO households (
+                code, name, type, head_name, head_phone, area_id, address, capacity,
+                has_children, children_count, children_json,
+                management_unit, representative_name, registered_date, locked_date, status,
+                notes, created_by, updated_by, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                h.code,
+                h.name,
+                h.type,
+                h.head_name,
+                h.head_phone,
+                h.area_id,
+                h.address,
+                null,
+                0,
+                0,
+                '[]',
+                '',
+                h.representative_name,
+                h.registered_date,
+                null,
+                h.status,
+                h.notes,
+                req.user.id,
+                req.user.id,
+                now,
+                now,
+              ]
+            );
+            if (insHh.lastInsertRowid) {
+              createdHhIdByTempKey.set(h.tempKey, insHh.lastInsertRowid);
+              createdAccommodations.push(h.name);
+            }
+          }
+        }
+        for (const p of toInsert) {
+          if (!p.household_id && p.hhTempKey) {
+            p.household_id = createdHhIdByTempKey.get(p.hhTempKey) || null;
+          }
+        }
+        for (const { prepared: p } of toUpdate) {
+          if (!p.household_id && p.hhTempKey) {
+            p.household_id = createdHhIdByTempKey.get(p.hhTempKey) || null;
+          }
+        }
+      }
+
       if (toInsert.length > 0) {
         if (pg) {
           for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
@@ -1165,6 +1344,10 @@ router.post(
       entityLabel: `Nhập Excel ${insertedCount + updatedCount} nhân khẩu${fileName ? ` (${fileName})` : ''}`,
       details: `Sheet: ${sheetName || 'N/A'} | Thêm mới: ${insertedCount} | Cập nhật đè: ${updatedCount} | Bỏ qua trùng: ${skippedCount} | Lỗi: ${errors.length}${
         createdAreas.length > 0 ? ` | Địa bàn mới tạo: ${createdAreas.join(', ')}` : ''
+      }${
+        createdAccommodations.length > 0
+          ? ` | CSLT mới tạo (${createdAccommodations.length}): ${createdAccommodations.slice(0, 10).join(', ')}${createdAccommodations.length > 10 ? '...' : ''}`
+          : ''
       }`,
     });
 
@@ -1174,6 +1357,7 @@ router.post(
       skippedCount,
       errorCount: errors.length,
       createdAreas,
+      createdAccommodations,
       errors,
       message: `Hoàn tất nhập Excel: Thêm mới ${insertedCount}, cập nhật ${updatedCount}, bỏ qua ${skippedCount}, lỗi ${errors.length}.`,
     });

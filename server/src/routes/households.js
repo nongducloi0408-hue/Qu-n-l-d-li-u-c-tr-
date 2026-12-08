@@ -496,7 +496,9 @@ router.post(
       if (raw.area_id && areaById.has(Number(raw.area_id))) {
         resolvedArea = areaById.get(Number(raw.area_id));
       } else if (raw.area_name) {
-        resolvedArea = areaByKey.get(normalizeLookupText(raw.area_name)) || null;
+        resolvedArea =
+          areaByKey.get(normalizeLookupText(raw.area_name)) ||
+          (await ensureAreaExists(raw.area_name));
       }
       if (!resolvedArea && raw.detected_area_name) {
         resolvedArea =
@@ -534,6 +536,16 @@ router.post(
       }
       seenInFile.add(dupKey);
 
+      const rawCapNum = Number(raw.capacity);
+      const cleanCapacity =
+        raw.capacity !== undefined &&
+        raw.capacity !== null &&
+        String(raw.capacity).trim() !== '' &&
+        Number.isFinite(rawCapNum) &&
+        rawCapNum > 0
+          ? Math.round(rawCapNum)
+          : null;
+
       const prepared = {
         rowNum,
         name,
@@ -548,6 +560,7 @@ router.post(
         area_id: resolvedArea.id,
         area_name: resolvedArea.name,
         address,
+        capacity: cleanCapacity,
         notes: String(raw.notes || '').trim(),
       };
 
@@ -595,7 +608,7 @@ router.post(
                 p.head_phone,
                 p.area_id,
                 p.address,
-                null,
+                p.capacity,
                 0,
                 0,
                 '[]',
@@ -639,7 +652,7 @@ router.post(
                 p.head_phone,
                 p.area_id,
                 p.address,
-                null,
+                p.capacity,
                 0,
                 0,
                 '[]',
@@ -664,6 +677,7 @@ router.post(
         await execute(
           `UPDATE households
            SET name = ?, type = ?, head_name = ?, head_phone = ?, area_id = ?, address = ?,
+               capacity = COALESCE(?, capacity),
                management_unit = ?, representative_name = ?, registered_date = ?, locked_date = ?, status = ?,
                notes = CASE WHEN ? != '' THEN ? ELSE notes END,
                updated_by = ?, updated_at = ?
@@ -675,6 +689,7 @@ router.post(
             p.head_phone,
             p.area_id,
             p.address,
+            p.capacity,
             p.management_unit,
             p.representative_name,
             p.registered_date,

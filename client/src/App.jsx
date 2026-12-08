@@ -270,6 +270,7 @@ export default function App() {
               onImported={triggerSync}
               onNavigateResidents={() => setActiveTab('residents')}
               onNavigateHouseholds={() => setActiveTab('households')}
+              onNavigateAdminAreas={() => setActiveTab('admin')}
             />
           ) : null}
 
@@ -288,6 +289,7 @@ export default function App() {
               syncVersion={syncVersion}
               onUsersChanged={setPendingUsersCount}
               onAreasChanged={triggerSync}
+              onOpenExcelImport={() => handleOpenExcelImport('areas')}
             />
           ) : null}
         </main>

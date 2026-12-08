@@ -173,7 +173,16 @@ export const CSLT_FIELD_DEFS = [
     key: 'name',
     label: 'Cơ sở lưu trú',
     required: true,
-    aliases: ['co so luu tru', 'ten co so luu tru', 'ten co so', 'ten ho co so', 'ten ho', 'ho gia dinh'],
+    aliases: [
+      'co so luu tru',
+      'ten ho co so luu tru',
+      'ten ho / co so luu tru',
+      'ten co so luu tru',
+      'ten co so',
+      'ten ho co so',
+      'ten ho',
+      'ho gia dinh',
+    ],
   },
   {
     key: 'management_unit',
@@ -183,7 +192,7 @@ export const CSLT_FIELD_DEFS = [
   {
     key: 'representative_name',
     label: 'Người đại diện',
-    aliases: ['nguoi dai dien', 'chu ho', 'dai dien', 'chu co so', 'ho ten chu ho'],
+    aliases: ['nguoi dai dien', 'ho ten chu ho nguoi dai dien', 'chu ho', 'dai dien', 'chu co so', 'ho ten chu ho'],
   },
   {
     key: 'head_phone',
@@ -200,7 +209,7 @@ export const CSLT_FIELD_DEFS = [
     key: 'address',
     label: 'Địa chỉ',
     required: true,
-    aliases: ['dia chi', 'dia chi chi tiet', 'cho o', 'dia diem'],
+    aliases: ['dia chi chi tiet', 'dia chi', 'cho o', 'dia diem'],
   },
   {
     key: 'locked_date',
@@ -218,6 +227,11 @@ export const CSLT_FIELD_DEFS = [
     aliases: ['loai hinh', 'loai co so', 'loai'],
   },
   {
+    key: 'capacity',
+    label: 'Tổng số phòng (tùy chọn)',
+    aliases: ['tong so phong', 'so phong', 'suc chua', 'quy mo', 'capacity'],
+  },
+  {
     key: 'code',
     label: 'Mã cơ sở (tùy chọn)',
     textFormat: true,
@@ -232,6 +246,44 @@ export const CSLT_FIELD_DEFS = [
 
 export const MAPPABLE_CSLT_FIELD_DEFS = CSLT_FIELD_DEFS.filter((f) => !f.ignore);
 export const TEMPLATE_CSLT_COLUMNS = CSLT_FIELD_DEFS.slice(1, 8);
+
+export const AREA_FIELD_DEFS = [
+  { key: '_stt', label: 'STT (bỏ qua khi nhập)', ignore: true, aliases: ['stt', 'so thu tu', 'no'] },
+  {
+    key: 'name',
+    label: 'Tên khu vực / địa bàn',
+    required: true,
+    aliases: [
+      'ten khu vuc dia ban',
+      'ten khu vuc',
+      'ten dia ban',
+      'khu vuc dia ban',
+      'khu vuc',
+      'dia ban',
+      'ten to dan pho',
+      'to dan pho',
+    ],
+  },
+  {
+    key: 'code',
+    label: 'Mã địa bàn',
+    textFormat: true,
+    aliases: ['ma dia ban', 'ma khu vuc', 'ma', 'code'],
+  },
+  {
+    key: 'description',
+    label: 'Mô tả / Ghi chú',
+    aliases: ['mo ta ghi chu', 'mo ta', 'ghi chu', 'note', 'notes', 'description'],
+  },
+  {
+    key: 'sort_order',
+    label: 'Thứ tự (tùy chọn)',
+    aliases: ['thu tu', 'sap xep', 'sort order'],
+  },
+];
+
+export const MAPPABLE_AREA_FIELD_DEFS = AREA_FIELD_DEFS.filter((f) => !f.ignore);
+export const TEMPLATE_AREA_COLUMNS = AREA_FIELD_DEFS.slice(1, 4);
 
 export const TEMPLATE_18_COLUMNS = [
   { key: '_stt', label: 'STT' },
@@ -614,6 +666,10 @@ export function resolveAreaFromExcel({
     );
     if (fuzzyAreaCol) return { area: fuzzyAreaCol, matchedBy: 'fuzzy' };
 
+    // Khớp theo số thứ tự Tổ / TDP (VD: "TDP 14" khớp "Tổ dân phố 14" / mã "TDP-14")
+    const numColMatch = matchAreaFromAddress(rawAreaName, areas);
+    if (numColMatch.area) return { area: numColMatch.area, matchedBy: 'fuzzy' };
+
     // Nếu cột Khu vực có tên mới (VD: "TDP 1", "TDP 14") và bật tự tạo địa bàn mới
     if (autoCreateAreas && canManageAreas) {
       return {
@@ -623,7 +679,7 @@ export function resolveAreaFromExcel({
     }
   }
 
-  // 2. Thử khớp từ Địa chỉ / Phường xã nếu cột Khu vực trống
+  // 2. Thử khớp từ Địa chỉ / Phường xã nếu cột Khu vực trống (xử lý các dòng như "Số nhà 17, tổ 11" hoặc "Khu dân cư số 10, tổ 1")
   const combinedFallback = `${addrNorm} ${wardNorm}`.trim();
   if (!areaColNorm && combinedFallback) {
     const fuzzyFallback = sortedAreas.find(
@@ -632,6 +688,15 @@ export function resolveAreaFromExcel({
         (a.code && hasWholePhrase(combinedFallback, stripVietnameseAccents(a.code)))
     );
     if (fuzzyFallback) return { area: fuzzyFallback, matchedBy: 'fuzzy' };
+
+    const addrRes = matchAreaFromAddress(rawAddress || rawWard, areas);
+    if (addrRes.area) return { area: addrRes.area, matchedBy: 'fuzzy' };
+    if (addrRes.detectedAreaName && autoCreateAreas && canManageAreas) {
+      return {
+        area: { id: null, name: addrRes.detectedAreaName, isNew: true },
+        matchedBy: 'will_create',
+      };
+    }
   }
 
   // 3. Dùng địa bàn mặc định cho đợt nhập nếu cán bộ đã chọn
@@ -693,21 +758,46 @@ export function detectHeaderRowIndex(matrix = []) {
 }
 
 /**
- * Nhận diện nhanh sheet là danh sách Cơ sở lưu trú (2. CSLT.xlsx) hay Nhân khẩu (1. XNCCC.xlsx / chuẩn).
+ * Nhận diện nhanh sheet là Địa bàn (`areas`), Cơ sở lưu trú (`accommodations`) hay Nhân khẩu (`residents`).
  */
 export function detectSheetKind(sheetName = '', headers = []) {
   const cleanName = stripVietnameseAccents(sheetName);
   const normHeaders = headers.map((h) => stripVietnameseAccents(h));
 
-  const hasCsltCols =
-    normHeaders.some((h) => h.includes('co so luu tru')) &&
-    normHeaders.some(
-      (h) => h.includes('nguoi dai dien') || h.includes('don vi quan ly') || h.includes('ngay khoa')
-    );
   const hasPersonCols =
     normHeaders.some((h) => h.includes('ho va ten') || h === 'ho ten') ||
     normHeaders.some((h) => h.includes('ho chieu') || h.includes('cccd') || h.includes('ngay sinh'));
 
+  const hasCsltCols =
+    normHeaders.some((h) => h.includes('co so luu tru') || h.includes('ten ho')) &&
+    normHeaders.some(
+      (h) =>
+        h.includes('nguoi dai dien') ||
+        h.includes('don vi quan ly') ||
+        h.includes('ngay khoa') ||
+        h.includes('tong so phong') ||
+        h.includes('loai hinh')
+    );
+
+  const hasAreaCols =
+    normHeaders.some(
+      (h) =>
+        h.includes('ten khu vuc') ||
+        h.includes('ten dia ban') ||
+        h === 'khu vuc dia ban' ||
+        h === 'ma dia ban'
+    ) && !normHeaders.some((h) => h.includes('dia chi') || h.includes('co so luu tru'));
+
+  if (hasAreaCols && !hasPersonCols && !hasCsltCols) {
+    return 'areas';
+  }
+  if (
+    (cleanName.includes('dia ban') || cleanName === 'khu vuc') &&
+    !hasPersonCols &&
+    !hasCsltCols
+  ) {
+    return 'areas';
+  }
   if (hasCsltCols && !hasPersonCols) {
     return 'accommodations';
   }
@@ -824,7 +914,12 @@ export function inferAccommodationType(name = '', explicitType = '') {
  * Khớp cột 2 vòng (ưu tiên khớp chính xác hoàn toàn trước, sau đó mới khớp cụm từ dài >= 4 ký tự).
  */
 export function autoMapColumns(headers = [], mode = 'residents') {
-  const defs = mode === 'accommodations' ? CSLT_FIELD_DEFS : STANDARD_FIELD_DEFS;
+  const defs =
+    mode === 'areas'
+      ? AREA_FIELD_DEFS
+      : mode === 'accommodations'
+      ? CSLT_FIELD_DEFS
+      : STANDARD_FIELD_DEFS;
   const mapping = {};
   const usedCols = new Set();
   const normalizedHeaders = headers.map((h) => stripVietnameseAccents(h));
@@ -866,6 +961,35 @@ export function autoMapColumns(headers = [], mode = 'residents') {
   return mapping;
 }
 
+function normalizeWorksheetRef(ws) {
+  if (!ws || typeof ws !== 'object') return;
+  let maxR = -1;
+  let maxC = -1;
+  let hasCells = false;
+
+  for (const key of Object.keys(ws)) {
+    if (key.startsWith('!')) continue;
+    if (!/^[A-Z]+\d+$/.test(key)) continue;
+    const addr = XLSX.utils.decode_cell(key);
+    if (Number.isInteger(addr.r) && Number.isInteger(addr.c) && addr.r >= 0 && addr.c >= 0) {
+      hasCells = true;
+      if (addr.r > maxR) maxR = addr.r;
+      if (addr.c > maxC) maxC = addr.c;
+    }
+  }
+
+  if (hasCells) {
+    const curRange = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : null;
+    ws['!ref'] = XLSX.utils.encode_range({
+      s: { r: 0, c: 0 },
+      e: {
+        r: Math.max(maxR, curRange ? curRange.e.r : 0),
+        c: Math.max(maxC, curRange ? curRange.e.c : 0),
+      },
+    });
+  }
+}
+
 export function readWorkbookInfo(arrayBuffer) {
   const wb = XLSX.read(arrayBuffer, { type: 'array', cellDates: false, raw: true });
   const sheetNames = (wb.SheetNames || []).filter(
@@ -875,6 +999,7 @@ export function readWorkbookInfo(arrayBuffer) {
 
   for (const name of sheetNames.length > 0 ? sheetNames : wb.SheetNames || []) {
     const ws = wb.Sheets[name];
+    normalizeWorksheetRef(ws);
     const matrix = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
     if (!matrix || matrix.length === 0) {
       allSheets[name] = { headerRowNumber: 1, headers: [], rows: [] };
@@ -980,6 +1105,17 @@ export function validateAndBuildAccommodationPreviewRows({
     const status = lockParsed.iso ? 'Đã khóa' : 'Đang hoạt động';
     const type = inferAccommodationType(name, getCell('type'));
 
+    const rawCap = cleanSpaces(getCell('capacity'));
+    let capacity = null;
+    if (rawCap) {
+      const capNum = Number(rawCap.replace(/[.,\s]/g, ''));
+      if (Number.isFinite(capNum) && capNum > 0) {
+        capacity = Math.round(capNum);
+      } else {
+        warnings.push(`Tổng số phòng "${rawCap}" chưa đúng định dạng số`);
+      }
+    }
+
     const explicitAreaRaw = cleanSpaces(getCell('area_name'));
     let matchedArea = explicitAreaRaw ? areaByNorm.get(stripVietnameseAccents(explicitAreaRaw)) || null : null;
     let detectedAreaName = '';
@@ -989,6 +1125,9 @@ export function validateAndBuildAccommodationPreviewRows({
       const res = matchAreaFromAddress(address, areas, name);
       matchedArea = res.area;
       detectedAreaName = res.detectedAreaName;
+    }
+    if (!matchedArea && !detectedAreaName && explicitAreaRaw) {
+      detectedAreaName = explicitAreaRaw;
     }
 
     if (matchedArea) {
@@ -1044,6 +1183,7 @@ export function validateAndBuildAccommodationPreviewRows({
       detected_area_name: detectedAreaName,
       areaSource,
       address,
+      capacity,
       notes: cleanSpaces(getCell('notes')),
     };
 
@@ -1474,34 +1614,82 @@ export function exportErrorRowsToExcel(errorRows = []) {
   XLSX.writeFile(wb, 'dong-loi-nhap-excel.xlsx', { cellStyles: true });
 }
 
-export function downloadCsltExcelTemplate() {
+export function downloadCsltExcelTemplate(areas = []) {
   const wb = XLSX.utils.book_new();
-  const headers = ['STT', ...TEMPLATE_CSLT_COLUMNS.map((c) => c.label)];
+  const sampleArea1 = areas[0]?.name || 'TDP 1';
+  const sampleArea2 = areas[1]?.name || sampleArea1;
+
+  const headers = [
+    'STT',
+    'Tên hộ / Cơ sở lưu trú',
+    'Loại hình',
+    'Khu vực địa bàn',
+    'Địa chỉ chi tiết',
+    'Họ tên chủ hộ / Người đại diện',
+    'Số điện thoại',
+    'Tổng số phòng',
+    'Ghi chú',
+  ];
   const sample = [
     [
       1,
       'Nhà nghỉ Thiên Minh',
-      'CA Phường Quyết Thắng',
+      'Nhà nghỉ',
+      sampleArea1,
+      'Số nhà 657 đường Quang Trung, phường Quyết Thắng',
       'TRẦN THÁI SƠN',
       '0326666333',
-      '02/12/2026',
-      'Số nhà 657 đường Quang Trung, tổ 5, phường Quyết Thắng',
+      18,
+      'Cơ sở kinh doanh lưu trú',
+    ],
+    [
+      2,
+      'Nhà trọ Sinh Viên Xanh',
+      'Nhà trọ',
+      sampleArea2,
+      'Ngõ 120 đường Z115, phường Quyết Thắng',
+      'NGUYỄN VĂN AN',
+      '0912345678',
+      24,
       '',
     ],
   ];
   const ws = XLSX.utils.aoa_to_sheet([headers, ...sample]);
   ws['!cols'] = [
     { wch: 8 },
-    { wch: 34 },
-    { wch: 24 },
-    { wch: 24 },
+    { wch: 30 },
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 42 },
+    { wch: 26 },
+    { wch: 16 },
     { wch: 15 },
-    { wch: 14 },
-    { wch: 46 },
-    { wch: 14 },
+    { wch: 28 },
   ];
-  applyTextFormatToColumns(ws, [4], 200);
-  XLSX.utils.book_append_sheet(wb, ws, 'Danh sách CSLT');
+  applyTextFormatToColumns(ws, [6], 300);
+  XLSX.utils.book_append_sheet(wb, ws, 'Co_So_Luu_Tru');
+
+  const refRows = [
+    ['DANH MỤC THAM CHIẾU CƠ SỞ LƯU TRÚ & ĐỊA BÀN', '', '', ''],
+    ['', '', '', ''],
+    ['1. LOẠI HÌNH HỘ / CƠ SỞ LƯU TRÚ HỖ TRỢ', '', '', ''],
+    ['Hộ gia đình', 'Nhà trọ', 'Khách sạn - Nhà nghỉ', 'Chung cư'],
+    ['Ký túc xá', 'Căn hộ cho thuê', 'Bệnh viện', 'Cơ sở lưu trú khác'],
+    ['', '', '', ''],
+    ['2. DANH SÁCH KHU VỰC ĐỊA BÀN HIỆN CÓ', '', '', ''],
+    ['STT', 'Tên khu vực địa bàn', 'Mã địa bàn', 'Mô tả'],
+  ];
+  if (areas.length === 0) {
+    refRows.push([1, 'TDP 1', 'TDP-01', 'Chưa có địa bàn trên hệ thống']);
+  } else {
+    areas.forEach((a, idx) => {
+      refRows.push([idx + 1, a.name || '', a.code || '', a.description || '']);
+    });
+  }
+  const wsRef = XLSX.utils.aoa_to_sheet(refRows);
+  wsRef['!cols'] = [{ wch: 18 }, { wch: 28 }, { wch: 22 }, { wch: 32 }];
+  XLSX.utils.book_append_sheet(wb, wsRef, 'Danh_Muc_Tham_Chieu');
+
   XLSX.writeFile(wb, 'mau-nhap-co-so-luu-tru-cslt.xlsx', { cellStyles: true });
 }
 
@@ -1529,4 +1717,118 @@ export function exportCsltErrorRowsToExcel(errorRows = []) {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Dong_Loi_CSLT');
   XLSX.writeFile(wb, 'dong-loi-nhap-excel-cslt.xlsx', { cellStyles: true });
+}
+
+export function validateAndBuildAreaPreviewRows({
+  dataRows = [],
+  columnMapping = {},
+  duplicatesMap = {},
+}) {
+  const seenInFile = new Map();
+  const previewRows = [];
+
+  for (const item of dataRows) {
+    const cells = item.cells || [];
+    const getCell = (fieldKey) => {
+      const colIdx = columnMapping[fieldKey];
+      if (colIdx === undefined || colIdx === null || colIdx < 0) return undefined;
+      return cells[colIdx];
+    };
+
+    const rawName = cleanSpaces(getCell('name'));
+    const rawCode = cleanSpaces(getCell('code')).toUpperCase();
+    const rawDesc = cleanSpaces(getCell('description'));
+    const rawSort = cleanSpaces(getCell('sort_order'));
+
+    if (!rawName && !rawCode && !rawDesc) continue;
+    const rawNameNorm = stripVietnameseAccents(rawName);
+    if (/^(nguoi thuc hien|nguoi lap|tong cong|ngay \d+ thang \d+)/.test(rawNameNorm)) continue;
+
+    const cellErrors = {};
+    const warnings = [];
+    if (!rawName) {
+      cellErrors.name = 'Thiếu Tên khu vực / địa bàn';
+    }
+
+    const nameKey = stripVietnameseAccents(rawName);
+    let duplicateInfo = null;
+    if (nameKey) {
+      const dbMatch = duplicatesMap[nameKey];
+      if (dbMatch) {
+        duplicateInfo = { source: 'db', ...dbMatch };
+      } else if (seenInFile.has(nameKey)) {
+        duplicateInfo = {
+          source: 'file',
+          firstRowNumber: seenInFile.get(nameKey),
+          canOverwrite: false,
+        };
+      } else {
+        seenInFile.set(nameKey, item.excelRowNumber);
+      }
+    }
+
+    const sortNum = rawSort && Number.isFinite(Number(rawSort)) && Number(rawSort) > 0
+      ? Math.round(Number(rawSort))
+      : undefined;
+    if (!rawCode) {
+      warnings.push('Tự động sinh mã địa bàn khi lưu');
+    }
+
+    const record = {
+      rowNumber: item.excelRowNumber,
+      name: rawName,
+      code: rawCode,
+      description: rawDesc,
+      sort_order: sortNum,
+    };
+
+    const hasErrors = Object.keys(cellErrors).length > 0;
+    const rowStatus = hasErrors ? 'error' : duplicateInfo ? 'duplicate' : 'valid';
+
+    previewRows.push({
+      rowNumber: item.excelRowNumber,
+      status: rowStatus,
+      cellErrors,
+      warnings,
+      duplicateInfo,
+      record,
+      rawCells: cells,
+    });
+  }
+
+  return previewRows;
+}
+
+export function downloadAreasExcelTemplate() {
+  const wb = XLSX.utils.book_new();
+  const headers = ['STT', 'Tên khu vực / địa bàn', 'Mã địa bàn', 'Mô tả / Ghi chú'];
+  const sample = [
+    [1, 'Tổ dân phố 1', 'TDP-01', 'Khu vực trung tâm phường'],
+    [2, 'Tổ dân phố 2', 'TDP-02', 'Khu vực dọc đường Quang Trung'],
+    [3, 'Tổ dân phố 3', 'TDP-03', ''],
+  ];
+  const ws = XLSX.utils.aoa_to_sheet([headers, ...sample]);
+  ws['!cols'] = [{ wch: 8 }, { wch: 30 }, { wch: 16 }, { wch: 42 }];
+  applyTextFormatToColumns(ws, [2], 200);
+  XLSX.utils.book_append_sheet(wb, ws, 'Khu_Vuc_Dia_Ban');
+  XLSX.writeFile(wb, 'mau-nhap-khu-vuc-dia-ban.xlsx', { cellStyles: true });
+}
+
+export function exportAreasErrorRowsToExcel(errorRows = []) {
+  if (!errorRows || errorRows.length === 0) return;
+
+  const headers = ['Dòng Excel gốc', 'Tên khu vực / địa bàn', 'Mã địa bàn', 'Mô tả / Ghi chú', 'Chi tiết lỗi cần sửa'];
+  const rows = errorRows.map((item) => {
+    const r = item.record || {};
+    const errText = Object.values(item.cellErrors || {}).join(' | ');
+    return [item.rowNumber, r.name || '', r.code || '', r.description || '', errText];
+  });
+
+  const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+  ws['!cols'] = [{ wch: 16 }, { wch: 30 }, { wch: 16 }, { wch: 36 }, { wch: 48 }];
+  applyTextFormatToColumns(ws, [2], rows.length);
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Dong_Loi_Dia_Ban');
+  XLSX.writeFile(wb, 'dong-loi-nhap-excel-dia-ban.xlsx', { cellStyles: true });
 }

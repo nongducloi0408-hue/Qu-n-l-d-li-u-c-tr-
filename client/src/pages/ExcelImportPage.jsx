@@ -14,17 +14,22 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../api/client.js';
 import {
+  MAPPABLE_AREA_FIELD_DEFS,
   MAPPABLE_CSLT_FIELD_DEFS,
   MAPPABLE_FIELD_DEFS,
   autoMapColumns,
   cleanSpaces,
   detectSheetKind,
+  downloadAreasExcelTemplate,
   downloadCsltExcelTemplate,
   downloadExcelTemplate,
+  exportAreasErrorRowsToExcel,
   exportCsltErrorRowsToExcel,
   exportErrorRowsToExcel,
   readWorkbookInfo,
+  stripVietnameseAccents,
   validateAndBuildAccommodationPreviewRows,
+  validateAndBuildAreaPreviewRows,
   validateAndBuildPreviewRows,
 } from '../utils/excelImport.js';
 import { formatDate, getEditableAreas, hasPerm } from '../utils/format.js';
@@ -39,6 +44,7 @@ export default function ExcelImportPage({
   onImported,
   onNavigateResidents,
   onNavigateHouseholds,
+  onNavigateAdminAreas,
 }) {
   const fileInputRef = useRef(null);
   const accessibleAreas = useMemo(() => getEditableAreas(user, areas), [user, areas]);
@@ -50,12 +56,15 @@ export default function ExcelImportPage({
   const [fileName, setFileName] = useState('');
   const [workbookData, setWorkbookData] = useState(null);
   const [selectedSheet, setSelectedSheet] = useState('');
-  const [importKind, setImportKind] = useState(defaultImportKind === 'accommodations' ? 'accommodations' : 'residents');
+  const [importKind, setImportKind] = useState(
+    defaultImportKind === 'accommodations' || defaultImportKind === 'areas' ? defaultImportKind : 'residents'
+  );
   const [columnMapping, setColumnMapping] = useState({});
   const [showMapping, setShowMapping] = useState(false);
 
   const [defaultAreaId, setDefaultAreaId] = useState('');
   const [autoCreateAreas, setAutoCreateAreas] = useState(canManageAreas);
+  const [autoCreateAccommodations, setAutoCreateAccommodations] = useState(canCreate);
   const [duplicatesMap, setDuplicatesMap] = useState({});
   const [checkingDups, setCheckingDups] = useState(false);
   const [duplicateMode, setDuplicateMode] = useState('skip'); // 'skip' | 'overwrite'
@@ -71,6 +80,16 @@ export default function ExcelImportPage({
   useEffect(() => {
     setAutoCreateAreas(canManageAreas);
   }, [canManageAreas]);
+
+  useEffect(() => {
+    setAutoCreateAccommodations(canCreate);
+  }, [canCreate]);
+
+  useEffect(() => {
+    if (defaultImportKind === 'accommodations' || defaultImportKind === 'areas') {
+      setImportKind(defaultImportKind);
+    }
+  }, [defaultImportKind]);
 
   const currentSheet = useMemo(() => {
     if (!workbookData || !selectedSheet) return null;
@@ -139,6 +158,52 @@ export default function ExcelImportPage({
     if (!currentSheet) {
       setDuplicatesMap({});
       return undefined;
+    }
+
+    if (importKind === 'areas') {
+      const nameIdx = columnMapping.name;
+      if (nameIdx === undefined || nameIdx < 0) {
+        setDuplicatesMap({});
+        return undefined;
+      }
+
+      const names = Array.from(
+        new Set(
+          currentSheet.rows
+            .map((r) => cleanSpaces(r.cells?.[nameIdx]))
+            .filter(Boolean)
+        )
+      );
+
+      if (names.length === 0) {
+        setDuplicatesMap({});
+        return undefined;
+      }
+
+      setCheckingDups(true);
+      apiRequest('/areas/check-duplicates', {
+        method: 'POST',
+        body: { names },
+      })
+        .then((res) => {
+          if (!active) return;
+          const map = {};
+          for (const d of res?.duplicates || []) {
+            const key = d.key || stripVietnameseAccents(d.name);
+            if (key) map[key] = { ...d, canOverwrite: canManageAreas };
+          }
+          setDuplicatesMap(map);
+        })
+        .catch(() => {
+          if (active) setDuplicatesMap({});
+        })
+        .finally(() => {
+          if (active) setCheckingDups(false);
+        });
+
+      return () => {
+        active = false;
+      };
     }
 
     if (importKind === 'accommodations') {
@@ -220,10 +285,17 @@ export default function ExcelImportPage({
     return () => {
       active = false;
     };
-  }, [currentSheet, columnMapping.id_number, columnMapping.name, columnMapping.address, importKind]);
+  }, [currentSheet, columnMapping.id_number, columnMapping.name, columnMapping.address, importKind, canManageAreas]);
 
   const previewRows = useMemo(() => {
     if (!currentSheet) return [];
+    if (importKind === 'areas') {
+      return validateAndBuildAreaPreviewRows({
+        dataRows: currentSheet.rows,
+        columnMapping,
+        duplicatesMap,
+      });
+    }
     if (importKind === 'accommodations') {
       return validateAndBuildAccommodationPreviewRows({
         rawRows: currentSheet.rows,
@@ -255,12 +327,13 @@ export default function ExcelImportPage({
     const newAreaNames = new Set();
 
     for (const r of previewRows) {
-      if (importKind !== 'accommodations') {
+      if (importKind === 'residents') {
         if (r.subjectType === 'foreigner') foreigner++;
         else vietnamese++;
       }
 
       if (
+        importKind !== 'areas' &&
         (r.areaMatchedBy === 'will_create' || r.record?.areaSource === 'auto_create') &&
         r.record?.area_name
       ) {
@@ -330,9 +403,14 @@ export default function ExcelImportPage({
       let errorCount = 0;
       const allErrors = [];
       const createdAreasSet = new Set();
+      const createdAccommodationsSet = new Set();
 
       const endpoint =
-        importKind === 'accommodations' ? '/accommodations/import-excel' : '/residents/import-excel';
+        importKind === 'areas'
+          ? '/areas/import-excel'
+          : importKind === 'accommodations'
+          ? '/accommodations/import-excel'
+          : '/residents/import-excel';
 
       for (let b = 0; b < totalBatches; b++) {
         const start = b * UPLOAD_BATCH_SIZE;
@@ -351,6 +429,7 @@ export default function ExcelImportPage({
             duplicateMode,
             defaultAreaId: defaultAreaId ? Number(defaultAreaId) : null,
             autoCreateAreas,
+            autoCreateAccommodations: importKind === 'residents' ? autoCreateAccommodations : undefined,
             fileName,
             sheetName: selectedSheet,
           },
@@ -364,9 +443,13 @@ export default function ExcelImportPage({
         if (Array.isArray(res?.createdAreas)) {
           res.createdAreas.forEach((a) => createdAreasSet.add(typeof a === 'string' ? a : a?.name));
         }
+        if (Array.isArray(res?.createdAccommodations)) {
+          res.createdAccommodations.forEach((h) => createdAccommodationsSet.add(typeof h === 'string' ? h : h?.name));
+        }
       }
 
       const createdAreas = Array.from(createdAreasSet).filter(Boolean);
+      const createdAccommodations = Array.from(createdAccommodationsSet).filter(Boolean);
       setImportResult({
         importKind,
         insertedCount,
@@ -374,11 +457,26 @@ export default function ExcelImportPage({
         skippedCount,
         errorCount,
         createdAreas,
+        createdAccommodations,
         errors: allErrors,
         message: `Hoàn tất nhập Excel: Thêm mới ${insertedCount}, cập nhật ${updatedCount}, bỏ qua ${skippedCount}, lỗi ${errorCount}.`,
       });
 
-      if (importKind === 'accommodations') {
+      if (importKind === 'areas') {
+        apiRequest('/areas/check-duplicates', {
+          method: 'POST',
+          body: { names: payloadRows.map((r) => r.name).filter(Boolean) },
+        })
+          .then((dupRes) => {
+            const map = {};
+            for (const d of dupRes?.duplicates || []) {
+              const key = d.key || stripVietnameseAccents(d.name);
+              if (key) map[key] = { ...d, canOverwrite: canManageAreas };
+            }
+            setDuplicatesMap(map);
+          })
+          .catch(() => {});
+      } else if (importKind === 'accommodations') {
         apiRequest('/accommodations/check-duplicates', {
           method: 'POST',
           body: { items: payloadRows.map((r) => ({ name: r.name, address: r.address })) },
@@ -445,16 +543,23 @@ export default function ExcelImportPage({
           <button
             type="button"
             className="btn btn-secondary"
-            onClick={() => downloadCsltExcelTemplate()}
+            onClick={() => downloadAreasExcelTemplate()}
           >
-            <Download size={16} /> Tải mẫu CSLT (8 cột)
+            <Download size={16} /> Tải mẫu Địa bàn
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => downloadCsltExcelTemplate(areas)}
+          >
+            <Download size={16} /> Tải mẫu Cơ sở lưu trú
           </button>
           <button
             type="button"
             className="btn btn-accent"
             onClick={() => downloadExcelTemplate(areas)}
           >
-            <Download size={16} /> Tải file Excel mẫu (18 cột)
+            <Download size={16} /> Tải mẫu Nhân khẩu (18 cột)
           </button>
           {workbookData ? (
             <button type="button" className="btn btn-secondary" onClick={handleResetAll}>
@@ -464,7 +569,13 @@ export default function ExcelImportPage({
         </div>
       </div>
 
-      {!canCreate ? (
+      {importKind === 'areas' && !canManageAreas ? (
+        <div className="alert-box alert-error">
+          Tài khoản hiện tại không có quyền <strong>Quản lý địa bàn (manage_areas)</strong> để nhập danh sách Địa bàn.
+        </div>
+      ) : null}
+
+      {importKind !== 'areas' && !canCreate ? (
         <div className="alert-box alert-error">
           Tài khoản hiện tại không có quyền <strong>Thêm mới (create)</strong> nên không thể nhập dữ liệu từ Excel.
         </div>
@@ -497,10 +608,20 @@ export default function ExcelImportPage({
                   <strong>{importResult.createdAreas.join(', ')}</strong>
                 </>
               ) : null}
+              {importResult.createdAccommodations?.length > 0 ? (
+                <>
+                  {' '}
+                  • Đã tự tạo &amp; liên kết {importResult.createdAccommodations.length} Cơ sở lưu trú mới
+                </>
+              ) : null}
               . Dữ liệu đã được đồng bộ lên Dashboard, Biểu đồ &amp; Nhật ký thao tác.
             </div>
           </div>
-          {importResult.importKind === 'accommodations' && onNavigateHouseholds ? (
+          {importResult.importKind === 'areas' && onNavigateAdminAreas ? (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onNavigateAdminAreas}>
+              Xem danh sách Địa bàn
+            </button>
+          ) : importResult.importKind === 'accommodations' && onNavigateHouseholds ? (
             <button type="button" className="btn btn-primary btn-sm" onClick={onNavigateHouseholds}>
               Xem danh sách Hộ &amp; CSLT
             </button>
@@ -601,28 +722,33 @@ export default function ExcelImportPage({
                   >
                     <option value="residents">Nhân khẩu (VN &amp; NNN - 1. XNCCC)</option>
                     <option value="accommodations">Hộ &amp; Cơ sở lưu trú (2. CSLT)</option>
+                    <option value="areas">Khu vực Địa bàn (Quản trị)</option>
                   </select>
                 </div>
 
-                <div className="filter-group" style={{ minWidth: 240 }}>
-                  <label className="filter-label">Địa bàn mặc định (nếu thiếu Khu vực)</label>
-                  <select
-                    className="select"
-                    value={defaultAreaId}
-                    onChange={(e) => setDefaultAreaId(e.target.value)}
-                  >
-                    <option value="">-- Tự khớp theo cột Khu vực / Địa chỉ --</option>
-                    {accessibleAreas.map((a) => (
-                      <option key={a.id} value={String(a.id)}>
-                        {a.name} {a.code ? `(${a.code})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                {importKind !== 'areas' ? (
+                  <div className="filter-group" style={{ minWidth: 240 }}>
+                    <label className="filter-label">Địa bàn mặc định (nếu thiếu Khu vực)</label>
+                    <select
+                      className="select"
+                      value={defaultAreaId}
+                      onChange={(e) => setDefaultAreaId(e.target.value)}
+                    >
+                      <option value="">-- Tự khớp theo cột Khu vực / Địa chỉ --</option>
+                      {accessibleAreas.map((a) => (
+                        <option key={a.id} value={String(a.id)}>
+                          {a.name} {a.code ? `(${a.code})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null}
 
                 <div className="filter-group" style={{ minWidth: 230 }}>
                   <label className="filter-label">
-                    {importKind === 'accommodations'
+                    {importKind === 'areas'
+                      ? 'Xử lý khi trùng Tên địa bàn'
+                      : importKind === 'accommodations'
                       ? 'Xử lý khi trùng Tên cơ sở + Địa chỉ'
                       : 'Xử lý khi trùng CCCD / Hộ chiếu'}
                   </label>
@@ -632,8 +758,18 @@ export default function ExcelImportPage({
                     onChange={(e) => setDuplicateMode(e.target.value)}
                   >
                     <option value="skip">Bỏ qua các dòng đã có trong CSDL</option>
-                    <option value="overwrite" disabled={!canEdit}>
-                      Cập nhật đè thông tin mới {!canEdit ? '(cần quyền edit)' : ''}
+                    <option
+                      value="overwrite"
+                      disabled={importKind === 'areas' ? !canManageAreas : !canEdit}
+                    >
+                      Cập nhật đè thông tin mới{' '}
+                      {importKind === 'areas'
+                        ? !canManageAreas
+                          ? '(cần quyền quản lý địa bàn)'
+                          : ''
+                        : !canEdit
+                        ? '(cần quyền edit)'
+                        : ''}
                     </option>
                   </select>
                 </div>
@@ -659,7 +795,9 @@ export default function ExcelImportPage({
                       type="button"
                       className="btn btn-danger"
                       onClick={() =>
-                        importKind === 'accommodations'
+                        importKind === 'areas'
+                          ? exportAreasErrorRowsToExcel(errorRowsList)
+                          : importKind === 'accommodations'
                           ? exportCsltErrorRowsToExcel(errorRowsList)
                           : exportErrorRowsToExcel(errorRowsList)
                       }
@@ -670,7 +808,12 @@ export default function ExcelImportPage({
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={!canCreate || importing || checkingDups || readyToImportRows.length === 0}
+                    disabled={
+                      (importKind === 'areas' ? !canManageAreas : !canCreate) ||
+                      importing ||
+                      checkingDups ||
+                      readyToImportRows.length === 0
+                    }
                     onClick={handleConfirmImport}
                   >
                     {importing ? (
@@ -686,46 +829,72 @@ export default function ExcelImportPage({
                 </div>
               </div>
 
-              <div
-                style={{
-                  marginTop: 12,
-                  paddingTop: 10,
-                  borderTop: '1px solid #e3ece3',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <label
+              {importKind !== 'areas' ? (
+                <div
                   style={{
-                    display: 'inline-flex',
+                    marginTop: 12,
+                    paddingTop: 10,
+                    borderTop: '1px solid #e3ece3',
+                    display: 'flex',
                     alignItems: 'center',
-                    gap: 8,
-                    fontSize: 13,
-                    fontWeight: 600,
-                    color: canManageAreas ? '#1b5e20' : '#647868',
-                    cursor: canManageAreas ? 'pointer' : 'not-allowed',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    flexWrap: 'wrap',
                   }}
                 >
-                  <input
-                    type="checkbox"
-                    checked={autoCreateAreas}
-                    disabled={!canManageAreas}
-                    onChange={(e) => setAutoCreateAreas(e.target.checked)}
-                  />
-                  Tự động tạo Khu vực địa bàn mới nếu chưa có trong hệ thống
-                  {!canManageAreas ? ' (chỉ dành cho Admin / quản lý địa bàn)' : ''}
-                </label>
+                  <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        fontSize: 13,
+                        fontWeight: 600,
+                        color: canManageAreas ? '#1b5e20' : '#647868',
+                        cursor: canManageAreas ? 'pointer' : 'not-allowed',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={autoCreateAreas}
+                        disabled={!canManageAreas}
+                        onChange={(e) => setAutoCreateAreas(e.target.checked)}
+                      />
+                      Tự động tạo Khu vực địa bàn mới nếu chưa có trong hệ thống
+                      {!canManageAreas ? ' (chỉ dành cho Admin / quản lý địa bàn)' : ''}
+                    </label>
 
-                {stats.newAreasList.length > 0 ? (
-                  <div style={{ fontSize: 12.5, color: '#8a4b00' }}>
-                    Sẽ tự tạo <strong>{stats.newAreasList.length}</strong> địa bàn mới:{' '}
-                    <strong>{stats.newAreasList.join(', ')}</strong>
+                    {importKind === 'residents' ? (
+                      <label
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          fontSize: 13,
+                          fontWeight: 600,
+                          color: canCreate ? '#1b5e20' : '#647868',
+                          cursor: canCreate ? 'pointer' : 'not-allowed',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={autoCreateAccommodations}
+                          disabled={!canCreate}
+                          onChange={(e) => setAutoCreateAccommodations(e.target.checked)}
+                        />
+                        Tự động tạo &amp; liên kết Hộ / Cơ sở lưu trú mới nếu chưa có
+                      </label>
+                    ) : null}
                   </div>
-                ) : null}
-              </div>
+
+                  {stats.newAreasList.length > 0 ? (
+                    <div style={{ fontSize: 12.5, color: '#8a4b00' }}>
+                      Sẽ tự tạo <strong>{stats.newAreasList.length}</strong> địa bàn mới:{' '}
+                      <strong>{stats.newAreasList.join(', ')}</strong>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
 
               {showMapping && currentSheet ? (
                 <div className="excel-mapping-panel">
@@ -733,7 +902,12 @@ export default function ExcelImportPage({
                     Ghép cột linh hoạt (dòng tiêu đề #{currentSheet.headerRowNumber}):
                   </div>
                   <div className="excel-mapping-grid">
-                    {(importKind === 'accommodations' ? MAPPABLE_CSLT_FIELD_DEFS : MAPPABLE_FIELD_DEFS).map((def) => (
+                    {(importKind === 'areas'
+                      ? MAPPABLE_AREA_FIELD_DEFS
+                      : importKind === 'accommodations'
+                      ? MAPPABLE_CSLT_FIELD_DEFS
+                      : MAPPABLE_FIELD_DEFS
+                    ).map((def) => (
                       <div key={def.key} className="excel-mapping-item">
                         <label className="form-label" style={{ fontSize: 12 }}>
                           {def.label} {def.required ? <span style={{ color: '#c62828' }}>*</span> : null}
@@ -793,8 +967,12 @@ export default function ExcelImportPage({
               }}
             >
               <AlertTriangle size={14} />{' '}
-              {importKind === 'accommodations' ? 'Trùng Cơ sở + Địa chỉ' : 'Trùng CCCD/Hộ chiếu'}:{' '}
-              {stats.duplicate}
+              {importKind === 'areas'
+                ? 'Trùng Tên địa bàn'
+                : importKind === 'accommodations'
+                ? 'Trùng Cơ sở + Địa chỉ'
+                : 'Trùng CCCD/Hộ chiếu'}
+              : {stats.duplicate}
               {checkingDups ? ' (đang kiểm tra...)' : ''}
             </button>
             <button
@@ -808,7 +986,7 @@ export default function ExcelImportPage({
               <XCircle size={14} /> Lỗi: {stats.error}
             </button>
 
-            {importKind !== 'accommodations' ? (
+            {importKind === 'residents' ? (
               <>
                 <span style={{ borderLeft: '1px solid #d9e4d9', margin: '0 4px' }} />
 
@@ -848,7 +1026,75 @@ export default function ExcelImportPage({
 
           <div className="card">
             <div className="table-wrap">
-              {importKind === 'accommodations' ? (
+              {importKind === 'areas' ? (
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Dòng</th>
+                      <th>Trạng thái kiểm tra</th>
+                      <th>Tên khu vực / địa bàn</th>
+                      <th>Mã địa bàn</th>
+                      <th>Mô tả / Ghi chú</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedPreview.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="empty-state">
+                          Không có dòng nào phù hợp với bộ lọc xem trước.
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedPreview.map((item) => {
+                        const r = item.record;
+                        const rowClass =
+                          item.status === 'valid'
+                            ? 'excel-row-valid'
+                            : item.status === 'duplicate'
+                            ? 'excel-row-dup'
+                            : 'excel-row-error';
+                        return (
+                          <tr key={item.rowNumber} className={rowClass}>
+                            <td>
+                              <strong>#{item.rowNumber}</strong>
+                            </td>
+                            <td>
+                              {item.status === 'valid' ? (
+                                <span className="badge badge-valid">Hợp lệ</span>
+                              ) : item.status === 'duplicate' ? (
+                                <div>
+                                  <span className="badge badge-warning">
+                                    {item.duplicateInfo?.source === 'file'
+                                      ? `Trùng dòng #${item.duplicateInfo.firstRowNumber}`
+                                      : duplicateMode === 'overwrite'
+                                      ? 'Trùng — Cập nhật đè'
+                                      : 'Trùng — Sẽ bỏ qua'}
+                                  </span>
+                                  {item.duplicateInfo?.code ? (
+                                    <div className="table-sub">Đã có: [{item.duplicateInfo.code}]</div>
+                                  ) : null}
+                                </div>
+                              ) : (
+                                <span className="badge badge-danger">
+                                  Lỗi ({Object.keys(item.cellErrors || {}).length})
+                                </span>
+                              )}
+                              {item.warnings?.length > 0 ? (
+                                <div className="table-sub" style={{ color: '#647868', marginTop: 3 }}>
+                                  {item.warnings.join('; ')}
+                                </div>
+                              ) : null}
+                            </td>
+                            {renderCellWithErr(item, 'name', <strong>{r.name}</strong>)}
+                            <td>{r.code || <span className="muted">(Tự sinh)</span>}</td>
+                            <td>{r.description || '—'}</td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              ) : importKind === 'accommodations' ? (
                 <table className="data-table">
                   <thead>
                     <tr>

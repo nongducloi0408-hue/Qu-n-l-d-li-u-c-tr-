@@ -164,14 +164,14 @@ export default function HouseholdsPage({
               <button
                 type="button"
                 className="btn btn-secondary"
-                onClick={() => downloadCsltExcelTemplate()}
-                title="Tải file Excel mẫu CSLT (8 cột)"
+                onClick={() => downloadCsltExcelTemplate(areas)}
+                title="Tải file Excel mẫu Hộ & Cơ sở lưu trú (kèm Danh mục địa bàn)"
               >
-                <Download size={16} /> Tải mẫu CSLT
+                <Download size={16} /> Tải mẫu Excel Cơ sở lưu trú
               </button>
               {onOpenExcelImport ? (
                 <button type="button" className="btn btn-secondary" onClick={onOpenExcelImport}>
-                  <FileSpreadsheet size={16} /> Nhập Excel CSLT
+                  <FileSpreadsheet size={16} /> Nhập Excel Hộ/CSLT
                 </button>
               ) : null}
             </>
