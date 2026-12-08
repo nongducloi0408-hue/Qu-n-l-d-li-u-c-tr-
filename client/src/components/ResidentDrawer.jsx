@@ -389,6 +389,36 @@ export default function ResidentDrawer({
                     <div className="detail-item-label">Địa chỉ tạm trú / cư trú hiện tại</div>
                     <div className="detail-item-val">{resident.address}</div>
                   </div>
+                  {resident.room_number || resident.accommodation_name ? (
+                    <>
+                      <div>
+                        <div className="detail-item-label">Số phòng</div>
+                        <div className="detail-item-val">{resident.room_number || '—'}</div>
+                      </div>
+                      <div>
+                        <div className="detail-item-label">Cơ sở lưu trú</div>
+                        <div className="detail-item-val">{resident.accommodation_name || '—'}</div>
+                      </div>
+                    </>
+                  ) : null}
+                  {resident.ward || resident.province ? (
+                    <>
+                      <div>
+                        <div className="detail-item-label">Phường / Xã</div>
+                        <div className="detail-item-val">{resident.ward || '—'}</div>
+                      </div>
+                      <div>
+                        <div className="detail-item-label">Tỉnh / Thành phố</div>
+                        <div className="detail-item-val">{resident.province || '—'}</div>
+                      </div>
+                    </>
+                  ) : null}
+                  {resident.expected_stay_duration ? (
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <div className="detail-item-label">Thời gian dự kiến tạm trú tại CSLT</div>
+                      <div className="detail-item-val">{resident.expected_stay_duration}</div>
+                    </div>
+                  ) : null}
                   <div style={{ gridColumn: '1 / -1' }}>
                     <div className="detail-item-label">Lý do tạm trú / cư trú</div>
                     <div className="detail-item-val">{resident.stay_reason || '—'}</div>
@@ -508,20 +538,43 @@ export default function ResidentDrawer({
                   </div>
                   <div style={{ gridColumn: '1 / -1' }}>
                     <div className="detail-item-label">Mục đích nhập cảnh / lưu trú</div>
-                    <div className="detail-item-val">{resident.stay_reason || '—'}</div>
+                    <div className="detail-item-val">
+                      {resident.entry_purpose || resident.stay_reason || '—'}
+                      {resident.entry_purpose && resident.stay_reason && resident.entry_purpose !== resident.stay_reason
+                        ? ` (${resident.stay_reason})`
+                        : ''}
+                    </div>
                   </div>
                   <div>
                     <div className="detail-item-label">Cơ sở lưu trú / Người bảo lãnh</div>
-                    <div className="detail-item-val">{resident.sponsor_name || resident.household_name || '—'}</div>
+                    <div className="detail-item-val">
+                      {resident.accommodation_name || resident.sponsor_name || resident.household_name || '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="detail-item-label">Số phòng</div>
+                    <div className="detail-item-val">{resident.room_number || '—'}</div>
                   </div>
                   <div>
                     <div className="detail-item-label">Địa bàn quản lý</div>
                     <div className="detail-item-val">{resident.area}</div>
                   </div>
+                  <div>
+                    <div className="detail-item-label">Phường/xã • Tỉnh thành</div>
+                    <div className="detail-item-val">
+                      {[resident.ward, resident.province].filter(Boolean).join(', ') || '—'}
+                    </div>
+                  </div>
                   <div style={{ gridColumn: '1 / -1' }}>
                     <div className="detail-item-label">Địa chỉ lưu trú chi tiết</div>
                     <div className="detail-item-val">{resident.address}</div>
                   </div>
+                  {resident.expected_stay_duration ? (
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <div className="detail-item-label">Thời gian dự kiến tạm trú tại CSLT</div>
+                      <div className="detail-item-val">{resident.expected_stay_duration}</div>
+                    </div>
+                  ) : null}
                   <div>
                     <div className="detail-item-label">Ngày đến / Hạn tạm trú tại địa bàn</div>
                     <div className="detail-item-val">

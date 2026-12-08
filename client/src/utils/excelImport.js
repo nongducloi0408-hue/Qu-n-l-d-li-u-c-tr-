@@ -1,76 +1,191 @@
 import * as XLSXNamespace from 'xlsx';
+import {
+  VISA_SYMBOLS,
+  inferForeignerCategory,
+} from './constants.js';
+import {
+  classifyForeignerStayGroupClient,
+  computeForeignerStayDurationClient,
+  formatDate,
+  getTodayIso,
+} from './format.js';
 
 const fallbackKey = 'default';
 const XLSX = XLSXNamespace?.read ? XLSXNamespace : XLSXNamespace[fallbackKey] || XLSXNamespace;
-import {
-  DECLARATION_STATUSES,
-  ENTRY_DOC_TYPES,
-  FOREIGNER_RESIDENCE_TYPES,
-  RESIDENCE_STATUSES,
-  RESIDENCE_TYPES,
-  VISA_SYMBOLS,
-  WORK_PERMIT_STATUSES,
-  inferForeignerCategory,
-} from './constants.js';
-import { computeForeignerStayDurationClient, formatDate, getTodayIso } from './format.js';
 
-export const VN_FIELD_DEFS = [
-  { key: 'full_name', label: 'Họ và tên', required: true, aliases: ['ho va ten', 'ho ten', 'ten cong dan', 'full name', 'name'] },
-  { key: 'dob', label: 'Ngày sinh', required: true, aliases: ['ngay sinh', 'sinh ngay', 'dob', 'date of birth'] },
-  { key: 'gender', label: 'Giới tính', aliases: ['gioi tinh', 'gender', 'sex'] },
-  { key: 'id_number', label: 'Số CCCD', required: true, textFormat: true, aliases: ['so cccd', 'cccd', 'cccd cmnd', 'cmnd', 'so dinh danh', 'so giay to'] },
-  { key: 'hometown', label: 'Quê quán', aliases: ['que quan', 'nguyen quan', 'hometown'] },
-  { key: 'permanent_address', label: 'Nơi thường trú gốc', aliases: ['noi thuong tru goc', 'noi thuong tru', 'thuong tru goc', 'ho khau thuong tru'] },
-  { key: 'phone', label: 'Số điện thoại', textFormat: true, aliases: ['so dien thoai', 'sdt', 'dien thoai', 'phone'] },
-  { key: 'occupation', label: 'Nghề nghiệp', aliases: ['nghe nghiep', 'cong viec', 'occupation'] },
-  { key: 'residence_type', label: 'Loại cư trú', aliases: ['loai cu tru', 'loai hinh cu tru', 'hinh thuc cu tru', 'residence type'] },
-  { key: 'area_name', label: 'Khu vực địa bàn', required: true, aliases: ['khu vuc dia ban', 'dia ban', 'khu vuc', 'to dan pho', 'area'] },
-  { key: 'address', label: 'Địa chỉ hiện tại', required: true, aliases: ['dia chi hien tai', 'dia chi cu tru', 'dia chi', 'cho o hien tai', 'address'] },
-  { key: 'relationship', label: 'Quan hệ chủ hộ', aliases: ['quan he chu ho', 'quan he', 'relationship'] },
-  { key: 'stay_reason', label: 'Lý do tạm trú', aliases: ['ly do tam tru', 'ly do', 'muc dich', 'muc dich cu tru'] },
-  { key: 'registration_date', label: 'Ngày đến', aliases: ['ngay den', 'ngay dang ky', 'ngay khai bao', 'registration date'] },
-  { key: 'expiry_date', label: 'Ngày hết hạn', aliases: ['ngay het han', 'han cu tru', 'han tam tru', 'expiry date'] },
-  { key: 'has_children', label: 'Có trẻ em ở cùng', aliases: ['co tre em o cung', 'co tre em', 'tre em o cung'] },
-  { key: 'children_text', label: 'Thông tin/Quốc tịch trẻ em', aliases: ['thong tin quoc tich tre em', 'thong tin tre em', 'danh sach tre em', 'tre em'] },
-  { key: 'household_name', label: 'Hộ / Cơ sở lưu trú', aliases: ['ho co so luu tru', 'co so luu tru', 'ten ho', 'ma ho'] },
-  { key: 'residence_status', label: 'Trạng thái cư trú', aliases: ['trang thai cu tru', 'trang thai'] },
-  { key: 'notes', label: 'Ghi chú', aliases: ['ghi chu', 'note', 'notes'] },
+/**
+ * Thứ tự 15 cột chuẩn bắt buộc theo biểu mẫu thống nhất:
+ * 1. Họ và tên | 2. Ngày sinh | 3. Giới tính | 4. Quốc tịch | 5. Số hộ chiếu/Số CCCD
+ * 6. Ngày đến | 7. Thời gian dự kiến tạm trú tại CSLT | 8. Thời hạn được phép tạm trú
+ * 9. Số phòng | 10. Cơ sở lưu trú | 11. Khu vực/địa chỉ | 12. Phường/xã
+ * 13. Tỉnh thành | 14. Mục đích nhập cảnh | 15. Ghi chú
+ */
+export const STANDARD_15_FIELD_DEFS = [
+  {
+    key: 'full_name',
+    label: 'Họ và tên',
+    required: true,
+    aliases: ['ho va ten', 'ho ten', 'ten khach', 'ten cong dan', 'full name', 'name'],
+  },
+  {
+    key: 'dob',
+    label: 'Ngày sinh',
+    required: true,
+    aliases: ['ngay sinh', 'sinh ngay', 'dob', 'date of birth'],
+  },
+  {
+    key: 'gender',
+    label: 'Giới tính',
+    aliases: ['gioi tinh', 'gender', 'sex'],
+  },
+  {
+    key: 'nationality',
+    label: 'Quốc tịch',
+    aliases: ['quoc tich', 'nationality', 'country'],
+  },
+  {
+    key: 'id_number',
+    label: 'Số hộ chiếu/Số CCCD',
+    required: true,
+    textFormat: true,
+    aliases: [
+      'so ho chieu so cccd',
+      'so ho chieu cccd',
+      'so cccd so ho chieu',
+      'so ho chieu',
+      'so cccd',
+      'cccd',
+      'ho chieu',
+      'passport',
+      'passport no',
+      'so giay to',
+    ],
+  },
+  {
+    key: 'registration_date',
+    label: 'Ngày đến',
+    aliases: ['ngay den', 'ngay dang ky', 'ngay khai bao', 'registration date', 'arrival date'],
+  },
+  {
+    key: 'expected_stay_duration',
+    label: 'Thời gian dự kiến tạm trú tại CSLT',
+    aliases: [
+      'thoi gian du kien tam tru tai cslt',
+      'thoi gian du kien tam tru',
+      'du kien tam tru',
+      'thoi gian du kien',
+      'expected stay',
+    ],
+  },
+  {
+    key: 'expiry_date',
+    label: 'Thời hạn được phép tạm trú',
+    aliases: [
+      'thoi han duoc phep tam tru',
+      'ngay het han tam tru',
+      'ngay het han',
+      'han tam tru',
+      'han cu tru',
+      'expiry date',
+    ],
+  },
+  {
+    key: 'room_number',
+    label: 'Số phòng',
+    aliases: ['so phong', 'phong', 'phong so', 'room', 'room number'],
+  },
+  {
+    key: 'accommodation_name',
+    label: 'Cơ sở lưu trú',
+    aliases: ['co so luu tru', 'ten co so luu tru', 'cslt', 'nha tro', 'khach san', 'ho gia dinh'],
+  },
+  {
+    key: 'area_address',
+    label: 'Khu vực/địa chỉ',
+    required: true,
+    aliases: [
+      'khu vuc dia chi',
+      'khu vuc dia ban',
+      'dia chi hien tai',
+      'dia chi luu tru',
+      'dia chi',
+      'khu vuc',
+      'dia ban',
+      'to dan pho',
+      'address',
+    ],
+  },
+  {
+    key: 'ward',
+    label: 'Phường/xã',
+    aliases: ['phuong xa', 'phuong', 'xa', 'thi tran', 'ward'],
+  },
+  {
+    key: 'province',
+    label: 'Tỉnh thành',
+    aliases: ['tinh thanh', 'tinh thanh pho', 'tinh', 'thanh pho', 'province', 'city'],
+  },
+  {
+    key: 'entry_purpose',
+    label: 'Mục đích nhập cảnh',
+    aliases: ['muc dich nhap canh', 'muc dich', 'ly do tam tru', 'ly do', 'stay reason', 'purpose'],
+  },
+  {
+    key: 'notes',
+    label: 'Ghi chú',
+    aliases: ['ghi chu', 'note', 'notes'],
+  },
+  // Cột mở rộng tùy chọn nếu file có sẵn thêm SĐT / Ký hiệu thị thực
+  {
+    key: 'phone',
+    label: 'Số điện thoại (tùy chọn)',
+    textFormat: true,
+    optionalExtra: true,
+    aliases: ['so dien thoai', 'sdt', 'dien thoai', 'phone'],
+  },
+  {
+    key: 'visa_symbol',
+    label: 'Ký hiệu thị thực (tùy chọn)',
+    optionalExtra: true,
+    aliases: ['ky hieu thi thuc', 'ky hieu visa', 'ky hieu', 'visa symbol'],
+  },
 ];
 
-export const FOREIGNER_FIELD_DEFS = [
-  { key: 'full_name', label: 'Họ và tên', required: true, aliases: ['ho va ten', 'ho ten', 'full name', 'name'] },
-  { key: 'dob', label: 'Ngày sinh', required: true, aliases: ['ngay sinh', 'sinh ngay', 'dob', 'date of birth'] },
-  { key: 'gender', label: 'Giới tính', aliases: ['gioi tinh', 'gender', 'sex'] },
-  { key: 'nationality', label: 'Quốc tịch', required: true, aliases: ['quoc tich', 'nationality', 'country'] },
-  { key: 'id_number', label: 'Số hộ chiếu', required: true, textFormat: true, aliases: ['so ho chieu', 'ho chieu', 'passport', 'passport no', 'so giay to'] },
-  { key: 'entry_doc_type', label: 'Loại giấy tờ', aliases: ['loai giay to', 'loai giay to nhap canh', 'giay to cu tru'] },
-  { key: 'visa_symbol', label: 'Ký hiệu thị thực', aliases: ['ky hieu thi thuc', 'ky hieu visa', 'ky hieu', 'visa symbol'] },
-  { key: 'visa_number', label: 'Số thị thực/Thẻ tạm trú', textFormat: true, aliases: ['so thi thuc the tam tru', 'so thi thuc', 'so the tam tru', 'so visa', 'visa number'] },
-  { key: 'visa_issue_date', label: 'Ngày cấp', aliases: ['ngay cap', 'issue date'] },
-  { key: 'visa_expiry_date', label: 'Ngày hết hạn giấy tờ', aliases: ['ngay het han giay to', 'thoi han thi thuc', 'han thi thuc', 'han the tam tru', 'visa expiry'] },
-  { key: 'entry_date', label: 'Ngày nhập cảnh', aliases: ['ngay nhap canh', 'entry date'] },
-  { key: 'entry_port', label: 'Cửa khẩu', aliases: ['cua khau', 'cua khau nhap canh', 'entry port'] },
-  { key: 'stay_reason', label: 'Mục đích', aliases: ['muc dich', 'ly do tam tru', 'muc dich nhap canh', 'stay reason'] },
-  { key: 'sponsor_name', label: 'Cơ sở lưu trú/Bảo lãnh', aliases: ['co so luu tru bao lanh', 'co so bao lanh', 'nguoi bao lanh', 'co quan moi', 'sponsor'] },
-  { key: 'area_name', label: 'Khu vực địa bàn', required: true, aliases: ['khu vuc dia ban', 'dia ban', 'khu vuc', 'to dan pho', 'area'] },
-  { key: 'address', label: 'Địa chỉ lưu trú', required: true, aliases: ['dia chi luu tru', 'dia chi cu tru', 'dia chi', 'address'] },
-  { key: 'phone', label: 'SĐT', textFormat: true, aliases: ['sdt', 'so dien thoai', 'dien thoai', 'phone'] },
-  { key: 'registration_date', label: 'Ngày đến', aliases: ['ngay den', 'ngay dang ky', 'ngay khai bao', 'registration date'] },
-  { key: 'expiry_date', label: 'Ngày hết hạn tạm trú', aliases: ['ngay het han tam tru', 'ngay het han', 'han tam tru', 'expiry date'] },
-  { key: 'has_children', label: 'Có trẻ em ở cùng', aliases: ['co tre em o cung', 'co tre em', 'tre em o cung'] },
-  { key: 'children_text', label: 'Thông tin/Quốc tịch trẻ em', aliases: ['thong tin quoc tich tre em', 'thong tin tre em', 'danh sach tre em', 'tre em'] },
-  { key: 'passport_expiry_date', label: 'Hạn hộ chiếu', aliases: ['han ho chieu', 'ngay het han ho chieu', 'passport expiry'] },
-  { key: 'residence_type', label: 'Loại cư trú', aliases: ['loai cu tru', 'loai hinh cu tru'] },
-  { key: 'foreigner_category', label: 'Diện NNN', aliases: ['dien nnn', 'phan loai dien', 'dien'] },
-  { key: 'work_permit_status', label: 'Giấy phép lao động', aliases: ['giay phep lao dong', 'gpld'] },
-  { key: 'workplace', label: 'Nơi làm việc', aliases: ['noi lam viec', 'co quan cong ty'] },
-  { key: 'declaration_status', label: 'Trạng thái khai báo', aliases: ['trang thai khai bao'] },
-  { key: 'residence_status', label: 'Trạng thái cư trú', aliases: ['trang thai cu tru', 'trang thai'] },
-  { key: 'notes', label: 'Ghi chú', aliases: ['ghi chu', 'note', 'notes'] },
-];
+export const TEMPLATE_15_COLUMNS = STANDARD_15_FIELD_DEFS.filter((f) => !f.optionalExtra);
 
-export const TEMPLATE_VN_COLUMNS = VN_FIELD_DEFS.slice(0, 17);
-export const TEMPLATE_FOREIGNER_COLUMNS = FOREIGNER_FIELD_DEFS.slice(0, 21);
+const ICAO_COUNTRY_VI = {
+  VNM: 'Việt Nam',
+  VN: 'Việt Nam',
+  VIETNAM: 'Việt Nam',
+  'VIET NAM': 'Việt Nam',
+  CHN: 'Trung Quốc',
+  PRC: 'Trung Quốc',
+  CHINA: 'Trung Quốc',
+  KOR: 'Hàn Quốc',
+  'SOUTH KOREA': 'Hàn Quốc',
+  'REPUBLIC OF KOREA': 'Hàn Quốc',
+  JPN: 'Nhật Bản',
+  JAPAN: 'Nhật Bản',
+  TWN: 'Đài Loan',
+  TAIWAN: 'Đài Loan',
+  USA: 'Hoa Kỳ',
+  US: 'Hoa Kỳ',
+  GBR: 'Anh',
+  UK: 'Anh',
+  FRA: 'Pháp',
+  DEU: 'Đức',
+  RUS: 'Nga',
+  THA: 'Thái Lan',
+  LAO: 'Lào',
+  KHM: 'Campuchia',
+  IND: 'Ấn Độ',
+  SGP: 'Singapore',
+  MYS: 'Malaysia',
+  IDN: 'Indonesia',
+  PHL: 'Philippines',
+  AUS: 'Úc',
+  CAN: 'Canada',
+};
 
 export function stripVietnameseAccents(str) {
   return String(str || '')
@@ -101,7 +216,7 @@ export function normalizeExcelDate(rawVal) {
     return { iso: `${y}-${m}-${d}`, valid: true };
   }
 
-  // Hỗ trợ Excel serial date number (ví dụ: 45650 hoặc "45650")
+  // Hỗ trợ Excel serial date number (ví dụ: 45650 hoặc "45650.5")
   if (typeof rawVal === 'number' || /^\d{5}(\.\d+)?$/.test(String(rawVal).trim())) {
     const serial = Number(rawVal);
     if (Number.isFinite(serial) && serial >= 1 && serial <= 95000) {
@@ -131,7 +246,7 @@ export function normalizeExcelDate(rawVal) {
   const raw = cleanSpaces(rawVal);
   if (!raw) return { iso: '', valid: true };
 
-  // YYYY-MM-DD hoặc YYYY/MM/DD
+  // YYYY-MM-DD hoặc YYYY/MM/DD (có thể kèm HH:mm)
   const isoMatch = raw.slice(0, 10).match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
   if (isoMatch) {
     const y = Number(isoMatch[1]);
@@ -144,8 +259,8 @@ export function normalizeExcelDate(rawVal) {
     return { iso: '', valid: false, raw };
   }
 
-  // dd/mm/yyyy hoặc dd-mm-yyyy hoặc dd.mm.yyyy
-  const viMatch = raw.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+  // dd/mm/yyyy hoặc dd-mm-yyyy hoặc dd.mm.yyyy (kèm tùy chọn HH:mm hoặc HH:mm:ss)
+  const viMatch = raw.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/);
   if (viMatch) {
     const d = Number(viMatch[1]);
     const m = Number(viMatch[2]);
@@ -170,38 +285,6 @@ function normalizePhoneText(rawVal) {
   return { value: s, warning: '' };
 }
 
-function normalizeIdNumberText(rawVal, subjectType) {
-  if (rawVal === null || rawVal === undefined || rawVal === '') {
-    return { value: '', warning: '', error: '' };
-  }
-  let s = String(rawVal).trim().replace(/\s+/g, '').toUpperCase();
-  if (subjectType === 'vietnamese') {
-    if (/^\d+$/.test(s) && s.length === 11) {
-      s = `0${s}`;
-      return {
-        value: s,
-        warning: 'Excel làm mất số 0 đầu — đã tự bổ sung về đủ 12 số CCCD',
-        error: '',
-      };
-    }
-    if (/^\d+$/.test(s) && s.length < 9) {
-      return {
-        value: s,
-        warning: '',
-        error: `Số CCCD/CMND "${s}" bị thiếu ký tự (cần 12 số CCCD hoặc 9 số CMND).`,
-      };
-    }
-    if (/^\d+$/.test(s) && s.length !== 9 && s.length !== 12) {
-      return {
-        value: s,
-        warning: '',
-        error: `Số CCCD "${s}" có ${s.length} chữ số (chuẩn phải đủ 12 số).`,
-      };
-    }
-  }
-  return { value: s, warning: '', error: '' };
-}
-
 function normalizeGenderValue(rawVal) {
   const s = stripVietnameseAccents(rawVal);
   if (!s) return 'Nam';
@@ -211,115 +294,196 @@ function normalizeGenderValue(rawVal) {
   return cleanSpaces(rawVal);
 }
 
-function normalizeVisaSymbolClient(rawVal) {
-  const s = cleanSpaces(rawVal).toUpperCase();
-  if (!s) return '';
-  return s.replace(/^DT([1-4])$/, 'ĐT$1').replace(/^LD([12])$/, 'LĐ$1');
+function normalizeNationalityInput(rawVal) {
+  const cleaned = cleanSpaces(rawVal);
+  if (!cleaned) return '';
+  const upper = cleaned.toUpperCase();
+  if (ICAO_COUNTRY_VI[upper]) return ICAO_COUNTRY_VI[upper];
+  const noAccentUpper = stripVietnameseAccents(cleaned).toUpperCase();
+  if (ICAO_COUNTRY_VI[noAccentUpper]) return ICAO_COUNTRY_VI[noAccentUpper];
+  return cleaned;
 }
 
-function parseChildrenInput(hasChildrenRaw, childrenTextRaw, defaultNationality) {
-  const text = cleanSpaces(childrenTextRaw);
-  const flagNorm = stripVietnameseAccents(hasChildrenRaw);
-  const hasFlag =
-    Boolean(text) ||
-    ['co', '1', 'true', 'yes', 'x', 'y'].includes(flagNorm);
+/**
+ * Tự động phân loại Công dân Việt Nam / Người nước ngoài dựa vào Quốc tịch và Số hộ chiếu / CCCD.
+ */
+export function detectRowSubjectAndId(rawNationality, rawIdNumber) {
+  const natNorm = stripVietnameseAccents(rawNationality);
+  const normalizedNat = normalizeNationalityInput(rawNationality);
+  const rawId = String(rawIdNumber ?? '').trim().replace(/\s+/g, '').toUpperCase();
 
-  if (!hasFlag) {
-    return { has_children: false, children_count: 0, children: [], error: '' };
-  }
+  const isVietnameseNat =
+    natNorm === 'viet nam' || natNorm === 'vn' || natNorm === 'vnm' || natNorm === 'vietnam';
 
-  if (!text) {
-    return { has_children: true, children_count: 0, children: [], error: '' };
-  }
+  const isEmptyNatWithVnDigits =
+    !natNorm && /^\d+$/.test(rawId) && (rawId.length === 12 || rawId.length === 11 || rawId.length === 9);
 
-  const parts = text
-    .split(/[;|]+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-
-  const children = [];
-  for (const part of parts) {
-    const tokens = part.split(/\s+-\s+|\s*,\s*/).map((t) => t.trim()).filter(Boolean);
-    const fullName = tokens[0] || part;
-    let dob = '';
-    let gender = 'Nam';
-    let nationality = defaultNationality || '';
-    let relationshipNote = 'Con';
-
-    for (let i = 1; i < tokens.length; i++) {
-      const tk = tokens[i];
-      const dRes = normalizeExcelDate(tk);
-      if (dRes.iso) {
-        dob = dRes.iso;
-        continue;
-      }
-      const normTk = stripVietnameseAccents(tk);
-      if (normTk === 'nam' || normTk === 'nu') {
-        gender = normTk === 'nu' ? 'Nữ' : 'Nam';
-        continue;
-      }
-      if (/^qt[:\s]/i.test(tk)) {
-        nationality = tk.replace(/^qt[:\s]+/i, '').trim();
-        continue;
-      }
-      if (i === tokens.length - 1 && !nationality) {
-        nationality = tk;
-      } else if (!nationality || nationality === defaultNationality) {
-        nationality = tk;
-      } else {
-        relationshipNote = tk;
-      }
+  if (isVietnameseNat || isEmptyNatWithVnDigits) {
+    let finalId = rawId;
+    let warning = '';
+    let error = '';
+    if (!finalId) {
+      error = 'Thiếu Số CCCD';
+    } else if (/^\d+$/.test(finalId) && finalId.length === 11) {
+      finalId = `0${finalId}`;
+      warning = 'Excel làm mất số 0 đầu — đã tự bổ sung về đủ 12 số CCCD';
+    } else if (/^\d+$/.test(finalId) && finalId.length !== 12 && finalId.length !== 9) {
+      error = `Số CCCD "${finalId}" có ${finalId.length} chữ số (chuẩn phải đủ 12 số CCCD hoặc 9 số CMND).`;
     }
+    return {
+      subjectType: 'vietnamese',
+      nationality: 'Việt Nam',
+      idNumber: finalId,
+      warning,
+      idError: error,
+      natError: '',
+    };
+  }
 
-    children.push({
-      full_name: fullName,
-      dob,
-      age: '',
-      gender,
-      nationality: nationality || defaultNationality || '',
-      relationship_note: relationshipNote,
-    });
+  // Trường hợp Quốc tịch trống và số giấy tờ không phải CCCD VN (ví dụ có chữ cái như hộ chiếu)
+  if (!natNorm) {
+    return {
+      subjectType: 'foreigner',
+      nationality: '',
+      idNumber: rawId,
+      warning: '',
+      idError: rawId ? '' : 'Thiếu Số hộ chiếu / Số CCCD',
+      natError: 'Thiếu Quốc tịch (hoặc nhập "Việt Nam" nếu là công dân VN)',
+    };
   }
 
   return {
-    has_children: true,
-    children_count: children.length,
-    children,
-    error: '',
+    subjectType: 'foreigner',
+    nationality: normalizedNat,
+    idNumber: rawId,
+    warning: '',
+    idError: rawId ? '' : 'Thiếu Số hộ chiếu',
+    natError: '',
   };
 }
 
-export function detectSheetSubjectType(sheetName = '', headers = []) {
-  const cleanName = stripVietnameseAccents(sheetName);
-  if (cleanName.includes('nuoc ngoai') || cleanName.includes('foreigner') || cleanName.includes('nnn')) {
-    return 'foreigner';
+/**
+ * Phân tích cột "Thời gian dự kiến tạm trú tại CSLT" (số ngày, số tháng/năm hoặc khoảng ngày dd/mm/yyyy - dd/mm/yyyy).
+ */
+export function parseExpectedStayDurationInfo(rawExpected = '') {
+  const text = cleanSpaces(rawExpected);
+  if (!text) return { text: '', days: null, rangeEndIso: '' };
+
+  // Khoảng ngày: "01/12/2026 - 15/12/2026" hoặc "01/12/2026 đến 15/12/2026"
+  const rangeMatch = text.match(
+    /(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4})\s*(?:-|–|to|den|đến)\s*(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{4})/i
+  );
+  if (rangeMatch) {
+    const start = normalizeExcelDate(rangeMatch[1]);
+    const end = normalizeExcelDate(rangeMatch[2]);
+    if (start.iso && end.iso && end.iso >= start.iso) {
+      const [sy, sm, sd] = start.iso.split('-').map(Number);
+      const [ey, em, ed] = end.iso.split('-').map(Number);
+      const days = Math.max(
+        0,
+        Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000)
+      );
+      return { text, days, rangeStartIso: start.iso, rangeEndIso: end.iso };
+    }
   }
-  if (cleanName.includes('viet nam') || cleanName.includes('cong dan') || cleanName.includes('vietnamese')) {
-    return 'vietnamese';
+
+  const norm = stripVietnameseAccents(text);
+  const numDay = norm.match(/^(\d+)\s*(ngay|day|days)?$/);
+  if (numDay) {
+    return { text, days: Number(numDay[1]), rangeEndIso: '' };
   }
-  const joinedHeaders = headers.map(stripVietnameseAccents).join(' ');
-  if (
-    joinedHeaders.includes('ho chieu') ||
-    joinedHeaders.includes('passport') ||
-    joinedHeaders.includes('quoc tich') ||
-    joinedHeaders.includes('ky hieu thi thuc')
-  ) {
-    return 'foreigner';
+  const numMonth = norm.match(/(\d+)\s*(thang|month|months)/);
+  if (numMonth) {
+    return { text, days: Number(numMonth[1]) * 30, rangeEndIso: '' };
   }
-  return 'vietnamese';
+  const numYear = norm.match(/(\d+)\s*(nam|year|years)/);
+  if (numYear) {
+    return { text, days: Number(numYear[1]) * 365, rangeEndIso: '' };
+  }
+
+  return { text, days: null, rangeEndIso: '' };
 }
 
-export function autoMapColumns(headers = [], subjectType = 'vietnamese') {
-  const defs = subjectType === 'foreigner' ? FOREIGNER_FIELD_DEFS : VN_FIELD_DEFS;
+function addDaysIsoLocal(isoStr, days) {
+  if (!isoStr || !Number.isFinite(days)) return '';
+  const [y, m, d] = isoStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+/**
+ * Tự động khớp Khu vực/địa chỉ với danh sách địa bàn hệ thống (hỗ trợ khớp gần đúng & địa bàn mặc định).
+ */
+export function resolveAreaFromExcel(rawAreaAddr = '', rawWard = '', areas = [], defaultAreaId = '') {
+  const areaNorm = stripVietnameseAccents(rawAreaAddr);
+  const wardNorm = stripVietnameseAccents(rawWard);
+  const combinedNorm = `${areaNorm} ${wardNorm}`.trim();
+
+  // 1. Khớp chính xác theo tên hoặc mã địa bàn
+  for (const a of areas) {
+    const nNorm = stripVietnameseAccents(a.name);
+    const cNorm = stripVietnameseAccents(a.code);
+    if (areaNorm && (areaNorm === nNorm || (cNorm && areaNorm === cNorm))) {
+      return { area: a, matchedBy: 'exact' };
+    }
+  }
+
+  // 2. Khớp gần đúng: chuỗi Khu vực/địa chỉ (hoặc Phường/xã) chứa tên hoặc mã địa bàn (ưu tiên tên dài hơn trước)
+  if (combinedNorm) {
+    const sorted = [...areas].sort((a, b) => (b.name || '').length - (a.name || '').length);
+    for (const a of sorted) {
+      const nNorm = stripVietnameseAccents(a.name);
+      const cNorm = stripVietnameseAccents(a.code);
+      if (nNorm && combinedNorm.includes(nNorm)) {
+        return { area: a, matchedBy: 'fuzzy' };
+      }
+      if (cNorm && combinedNorm.includes(cNorm)) {
+        return { area: a, matchedBy: 'fuzzy' };
+      }
+    }
+
+    // Thử khớp rút gọn (ví dụ "Tổ 1" <-> "Tổ dân phố 1", "Tòa D" <-> "Tòa D Tecco")
+    const areaTokens = new Set(combinedNorm.split(' ').filter((t) => t.length >= 1));
+    let bestArea = null;
+    let bestScore = 0;
+    for (const a of areas) {
+      const nameTokens = stripVietnameseAccents(a.name).split(' ').filter(Boolean);
+      if (nameTokens.length === 0) continue;
+      let hit = 0;
+      for (const tk of nameTokens) {
+        if (areaTokens.has(tk)) hit++;
+      }
+      const ratio = hit / nameTokens.length;
+      if (hit >= 2 && ratio >= 0.6 && ratio > bestScore) {
+        bestScore = ratio;
+        bestArea = a;
+      }
+    }
+    if (bestArea) {
+      return { area: bestArea, matchedBy: 'fuzzy' };
+    }
+  }
+
+  // 3. Dùng địa bàn mặc định cho đợt nhập nếu cán bộ đã chọn
+  if (defaultAreaId) {
+    const def = areas.find((a) => String(a.id) === String(defaultAreaId));
+    if (def) return { area: def, matchedBy: 'default' };
+  }
+
+  return { area: null, matchedBy: 'none' };
+}
+
+export function autoMap15Columns(headers = []) {
   const mapping = {};
   const usedCols = new Set();
 
-  for (const def of defs) {
+  for (const def of STANDARD_15_FIELD_DEFS) {
     const labelNorm = stripVietnameseAccents(def.label);
-    let matchedIdx = -1;
-
-    // Ưu tiên khớp chính xác tiêu đề chuẩn trước
-    matchedIdx = headers.findIndex((h, idx) => !usedCols.has(idx) && stripVietnameseAccents(h) === labelNorm);
+    let matchedIdx = headers.findIndex(
+      (h, idx) => !usedCols.has(idx) && stripVietnameseAccents(h) === labelNorm
+    );
 
     if (matchedIdx === -1) {
       matchedIdx = headers.findIndex((h, idx) => {
@@ -336,6 +500,14 @@ export function autoMapColumns(headers = [], subjectType = 'vietnamese') {
     } else {
       mapping[def.key] = -1;
     }
+  }
+
+  // Fallback theo đúng thứ tự 15 cột chuẩn nếu file có đúng >= 14 cột mà chưa khớp hết tên tiêu đề
+  const hasAnyMapped = Object.values(mapping).some((v) => v >= 0);
+  if (!hasAnyMapped && headers.length >= 10) {
+    TEMPLATE_15_COLUMNS.forEach((def, idx) => {
+      if (idx < headers.length) mapping[def.key] = idx;
+    });
   }
 
   return mapping;
@@ -375,21 +547,17 @@ export function readWorkbookInfo(arrayBuffer) {
   };
 }
 
-export function validateAndBuildPreviewRows({
+export function validateAndBuildPreviewRows15({
   rawRows = [],
   columnMapping = {},
-  subjectType = 'vietnamese',
   areas = [],
   user = null,
+  defaultAreaId = '',
   duplicatesMap = {},
 }) {
   const validVisaSet = new Set(VISA_SYMBOLS.map((s) => s.code));
-  const areaByNorm = new Map();
   const accessibleAreaIds = new Set();
-
   for (const a of areas) {
-    areaByNorm.set(stripVietnameseAccents(a.name), a);
-    if (a.code) areaByNorm.set(stripVietnameseAccents(a.code), a);
     if (
       user?.isAdmin ||
       user?.allowedAreas?.includes('ALL') ||
@@ -426,31 +594,12 @@ export function validateAndBuildPreviewRows({
     }
 
     const gender = normalizeGenderValue(getCell('gender'));
-    const idParsed = normalizeIdNumberText(getCell('id_number'), subjectType);
-    if (!idParsed.value) {
-      cellErrors.id_number = subjectType === 'foreigner' ? 'Thiếu Số hộ chiếu' : 'Thiếu Số CCCD';
-    } else if (idParsed.error) {
-      cellErrors.id_number = idParsed.error;
-    }
-    if (idParsed.warning) warnings.push(idParsed.warning);
 
-    const phoneParsed = normalizePhoneText(getCell('phone'));
-    if (phoneParsed.warning) warnings.push(phoneParsed.warning);
-
-    const rawAreaName = cleanSpaces(getCell('area_name'));
-    const matchedArea = areaByNorm.get(stripVietnameseAccents(rawAreaName)) || null;
-    if (!rawAreaName) {
-      cellErrors.area_name = 'Thiếu Khu vực địa bàn';
-    } else if (!matchedArea) {
-      cellErrors.area_name = `Địa bàn "${rawAreaName}" không khớp danh mục`;
-    } else if (!accessibleAreaIds.has(Number(matchedArea.id))) {
-      cellErrors.area_name = `Tài khoản không có quyền nhập vào "${matchedArea.name}"`;
-    }
-
-    const address = cleanSpaces(getCell('address'));
-    if (!address) {
-      cellErrors.address = 'Thiếu Địa chỉ hiện tại / lưu trú';
-    }
+    const detected = detectRowSubjectAndId(getCell('nationality'), getCell('id_number'));
+    const subjectType = detected.subjectType;
+    if (detected.natError) cellErrors.nationality = detected.natError;
+    if (detected.idError) cellErrors.id_number = detected.idError;
+    if (detected.warning) warnings.push(detected.warning);
 
     const regParsed = normalizeExcelDate(getCell('registration_date'));
     if (!regParsed.valid) {
@@ -459,120 +608,84 @@ export function validateAndBuildPreviewRows({
 
     const expiryParsed = normalizeExcelDate(getCell('expiry_date'));
     if (!expiryParsed.valid) {
-      cellErrors.expiry_date = `Ngày hết hạn "${expiryParsed.raw}" sai định dạng`;
+      cellErrors.expiry_date = `Thời hạn tạm trú "${expiryParsed.raw}" sai định dạng`;
     }
 
-    let residenceType = cleanSpaces(getCell('residence_type'));
-    if (!residenceType) {
-      residenceType = 'Tạm trú';
-    } else {
-      const allowedTypes = subjectType === 'foreigner' ? FOREIGNER_RESIDENCE_TYPES : RESIDENCE_TYPES;
-      const foundType = allowedTypes.find(
-        (t) => stripVietnameseAccents(t) === stripVietnameseAccents(residenceType)
-      );
-      if (foundType) {
-        residenceType = foundType;
-      } else if (subjectType === 'foreigner' && stripVietnameseAccents(residenceType) === 'thuong tru') {
-        cellErrors.residence_type = 'Người nước ngoài chỉ chọn Tạm trú hoặc Lưu trú';
-      } else {
-        cellErrors.residence_type = `Loại cư trú "${residenceType}" không hợp lệ`;
-      }
+    const expectedInfo = parseExpectedStayDurationInfo(getCell('expected_stay_duration'));
+    const regDateIso = regParsed.iso || expectedInfo.rangeStartIso || getTodayIso();
+    let expiryDateIso = expiryParsed.iso || expectedInfo.rangeEndIso || '';
+    if (!expiryDateIso && expectedInfo.days !== null && regDateIso) {
+      expiryDateIso = addDaysIsoLocal(regDateIso, expectedInfo.days);
     }
 
-    let residenceStatus = cleanSpaces(getCell('residence_status')) || 'Đang cư trú';
-    const foundResStatus = RESIDENCE_STATUSES.find(
-      (s) => stripVietnameseAccents(s) === stripVietnameseAccents(residenceStatus)
-    );
-    if (foundResStatus) residenceStatus = foundResStatus;
+    const roomNumber = cleanSpaces(getCell('room_number'));
+    const accommodationName = cleanSpaces(getCell('accommodation_name'));
+    const rawAreaAddress = cleanSpaces(getCell('area_address'));
+    const ward = cleanSpaces(getCell('ward'));
+    const province = cleanSpaces(getCell('province'));
+    const entryPurpose = cleanSpaces(getCell('entry_purpose'));
+    const notes = cleanSpaces(getCell('notes'));
 
-    let nationality = subjectType === 'foreigner' ? cleanSpaces(getCell('nationality')) : 'Việt Nam';
-    let entryDocType = '';
-    let visaSymbol = '';
-    let visaNumber = '';
-    let visaIssueParsed = { iso: '', valid: true };
-    let visaExpParsed = { iso: '', valid: true };
-    let passportExpParsed = { iso: '', valid: true };
-    let entryDateParsed = { iso: '', valid: true };
-    let entryPort = '';
-    let sponsorName = '';
-    let workPermitStatus = '';
-    let foreignerCategory = '';
-    let declarationStatus = 'Đã khai báo';
+    const phoneParsed = normalizePhoneText(getCell('phone'));
+    if (phoneParsed.warning) warnings.push(phoneParsed.warning);
 
+    const rawVisaSym = cleanSpaces(getCell('visa_symbol')).toUpperCase().replace(/^DT([1-4])$/, 'ĐT$1').replace(/^LD([12])$/, 'LĐ$1');
+    const visaSymbol = validVisaSet.has(rawVisaSym) ? rawVisaSym : '';
+
+    // Khớp địa bàn từ cột Khu vực/địa chỉ -> Phường/xã -> Địa bàn mặc định
+    const areaMatch = resolveAreaFromExcel(rawAreaAddress, ward, areas, defaultAreaId);
+    if (!areaMatch.area) {
+      cellErrors.area_address = rawAreaAddress
+        ? `Không khớp "${rawAreaAddress}" với địa bàn nào — hãy chọn "Địa bàn mặc định" ở trên`
+        : 'Thiếu Khu vực/địa chỉ (hoặc chưa chọn Địa bàn mặc định)';
+    } else if (!accessibleAreaIds.has(Number(areaMatch.area.id))) {
+      cellErrors.area_address = `Tài khoản không có quyền nhập vào "${areaMatch.area.name}"`;
+    } else if (areaMatch.matchedBy === 'default' && rawAreaAddress) {
+      warnings.push(`Gán vào địa bàn mặc định: ${areaMatch.area.name}`);
+    }
+
+    // Ghép địa chỉ lưu trú đầy đủ
+    const fullAddress =
+      rawAreaAddress ||
+      [accommodationName, roomNumber ? `Phòng ${roomNumber}` : '', ward, province]
+        .filter(Boolean)
+        .join(', ');
+    if (!fullAddress) {
+      cellErrors.area_address = cellErrors.area_address || 'Thiếu Khu vực/địa chỉ';
+    }
+
+    const residenceType = 'Tạm trú';
+    const foreignerCategory =
+      subjectType === 'foreigner'
+        ? inferForeignerCategory({
+            visa_symbol: visaSymbol,
+            residence_type: residenceType,
+            sponsor_name: accommodationName,
+            stay_reason: entryPurpose,
+            registration_date: regDateIso,
+            expiry_date: expiryDateIso,
+          })
+        : '';
+
+    let stayDuration = null;
     if (subjectType === 'foreigner') {
-      if (!nationality) {
-        cellErrors.nationality = 'Thiếu Quốc tịch';
-      }
-
-      const rawDoc = cleanSpaces(getCell('entry_doc_type'));
-      if (rawDoc) {
-        const matchedDoc = ENTRY_DOC_TYPES.find(
-          (d) => stripVietnameseAccents(d) === stripVietnameseAccents(rawDoc)
-        );
-        if (matchedDoc) entryDocType = matchedDoc;
-        else cellErrors.entry_doc_type = `Loại giấy tờ "${rawDoc}" không khớp (Thẻ tạm trú / Thị thực / Miễn thị thực)`;
-      }
-
-      visaSymbol = normalizeVisaSymbolClient(getCell('visa_symbol'));
-      if (visaSymbol && !validVisaSet.has(visaSymbol)) {
-        cellErrors.visa_symbol = `Ký hiệu thị thực "${visaSymbol}" không nằm trong 26 ký hiệu chuẩn`;
-      }
-
-      visaNumber = cleanSpaces(getCell('visa_number')).toUpperCase();
-
-      visaIssueParsed = normalizeExcelDate(getCell('visa_issue_date'));
-      if (!visaIssueParsed.valid) {
-        cellErrors.visa_issue_date = `Ngày cấp "${visaIssueParsed.raw}" sai định dạng`;
-      }
-
-      visaExpParsed = normalizeExcelDate(getCell('visa_expiry_date'));
-      if (!visaExpParsed.valid) {
-        cellErrors.visa_expiry_date = `Ngày hết hạn giấy tờ "${visaExpParsed.raw}" sai định dạng`;
-      }
-
-      passportExpParsed = normalizeExcelDate(getCell('passport_expiry_date'));
-      if (!passportExpParsed.valid) {
-        cellErrors.passport_expiry_date = `Hạn hộ chiếu "${passportExpParsed.raw}" sai định dạng`;
-      }
-
-      entryDateParsed = normalizeExcelDate(getCell('entry_date'));
-      if (!entryDateParsed.valid) {
-        cellErrors.entry_date = `Ngày nhập cảnh "${entryDateParsed.raw}" sai định dạng`;
-      }
-
-      entryPort = cleanSpaces(getCell('entry_port'));
-      sponsorName = cleanSpaces(getCell('sponsor_name'));
-
-      const rawWp = cleanSpaces(getCell('work_permit_status'));
-      if (rawWp) {
-        const matchedWp = WORK_PERMIT_STATUSES.find(
-          (w) => stripVietnameseAccents(w) === stripVietnameseAccents(rawWp)
-        );
-        if (matchedWp) workPermitStatus = matchedWp;
-      }
-
-      const rawDecl = cleanSpaces(getCell('declaration_status'));
-      if (rawDecl) {
-        const matchedDecl = DECLARATION_STATUSES.find(
-          (d) => stripVietnameseAccents(d) === stripVietnameseAccents(rawDecl)
-        );
-        if (matchedDecl) declarationStatus = matchedDecl;
-      }
-
-      foreignerCategory = cleanSpaces(getCell('foreigner_category')) || inferForeignerCategory({
-        entry_doc_type: entryDocType,
-        visa_symbol: visaSymbol,
-        residence_type: residenceType,
-        sponsor_name: sponsorName,
-        stay_reason: cleanSpaces(getCell('stay_reason')),
+      stayDuration = computeForeignerStayDurationClient({
+        registration_date: regDateIso,
+        expiry_date: expiryDateIso,
+        residence_status: 'Đang cư trú',
       });
+      if (!stayDuration && expectedInfo.days !== null) {
+        const grp = classifyForeignerStayGroupClient(expectedInfo.days);
+        stayDuration = {
+          days: expectedInfo.days,
+          ymd: { fullLabel: `${expectedInfo.days} ngày`, shortLabel: `${expectedInfo.days} ngày` },
+          group: grp,
+          startIso: regDateIso,
+          endIso: expiryDateIso || regDateIso,
+          usedToday: false,
+        };
+      }
     }
-
-    const childrenParsed = parseChildrenInput(
-      getCell('has_children'),
-      getCell('children_text'),
-      nationality
-    );
 
     const record = {
       rowNumber: item.excelRowNumber,
@@ -580,67 +693,46 @@ export function validateAndBuildPreviewRows({
       full_name: fullName,
       dob: dobParsed.iso,
       gender,
+      nationality: detected.nationality,
       id_type: subjectType === 'foreigner' ? 'Hộ chiếu' : 'CCCD',
-      id_number: idParsed.value,
+      id_number: detected.idNumber,
       phone: phoneParsed.value,
-      area_id: matchedArea ? matchedArea.id : null,
-      area_name: matchedArea ? matchedArea.name : rawAreaName,
-      address,
+      area_id: areaMatch.area ? areaMatch.area.id : null,
+      area_name: areaMatch.area ? areaMatch.area.name : '',
+      address: fullAddress,
       residence_type: residenceType,
-      residence_status: residenceStatus,
-      registration_date: regParsed.iso || getTodayIso(),
-      expiry_date: expiryParsed.iso || '',
-      hometown: subjectType === 'vietnamese' ? cleanSpaces(getCell('hometown')) : '',
-      permanent_address: subjectType === 'vietnamese' ? cleanSpaces(getCell('permanent_address')) : '',
-      occupation: cleanSpaces(getCell('occupation')),
-      relationship: subjectType === 'vietnamese' ? cleanSpaces(getCell('relationship')) || 'Thành viên' : 'Khách lưu trú',
-      stay_reason: cleanSpaces(getCell('stay_reason')),
-      household_name: cleanSpaces(getCell('household_name')),
-      nationality,
-      passport_expiry_date: passportExpParsed.iso || '',
-      entry_doc_type: entryDocType,
+      residence_status: 'Đang cư trú',
+      registration_date: regDateIso,
+      expiry_date: expiryDateIso,
+      expected_stay_duration: expectedInfo.text,
+      room_number: roomNumber,
+      accommodation_name: accommodationName,
+      sponsor_name: subjectType === 'foreigner' ? accommodationName : '',
+      household_name: accommodationName,
+      ward,
+      province,
+      entry_purpose: entryPurpose,
+      stay_reason: entryPurpose,
       visa_symbol: visaSymbol,
-      visa_number: visaNumber,
-      visa_issue_date: visaIssueParsed.iso || '',
-      visa_expiry_date: visaExpParsed.iso || '',
-      entry_date: entryDateParsed.iso || '',
-      entry_port: entryPort,
-      sponsor_name: sponsorName,
-      work_permit_status: workPermitStatus,
-      declaration_status: declarationStatus,
       foreigner_category: foreignerCategory,
-      has_children: childrenParsed.has_children,
-      children_count: childrenParsed.children_count,
-      children: childrenParsed.children,
-      children_text: cleanSpaces(getCell('children_text')),
-      notes: cleanSpaces(getCell('notes')),
+      notes,
     };
 
-    const stayDuration =
-      subjectType === 'foreigner'
-        ? computeForeignerStayDurationClient({
-            registration_date: record.registration_date,
-            entry_date: record.entry_date,
-            expiry_date: record.expiry_date,
-            residence_status: record.residence_status,
-          })
-        : null;
-
     let duplicateInfo = null;
-    if (idParsed.value) {
-      if (duplicatesMap[idParsed.value]) {
+    if (detected.idNumber) {
+      if (duplicatesMap[detected.idNumber]) {
         duplicateInfo = {
           source: 'db',
-          ...duplicatesMap[idParsed.value],
+          ...duplicatesMap[detected.idNumber],
         };
-      } else if (seenIdInFile.has(idParsed.value)) {
+      } else if (seenIdInFile.has(detected.idNumber)) {
         duplicateInfo = {
           source: 'file',
-          firstRowNumber: seenIdInFile.get(idParsed.value),
+          firstRowNumber: seenIdInFile.get(detected.idNumber),
           canOverwrite: false,
         };
       } else {
-        seenIdInFile.set(idParsed.value, item.excelRowNumber);
+        seenIdInFile.set(detected.idNumber, item.excelRowNumber);
       }
     }
 
@@ -649,20 +741,22 @@ export function validateAndBuildPreviewRows({
 
     previewRows.push({
       rowNumber: item.excelRowNumber,
+      subjectType,
       status,
       cellErrors,
       warnings,
       duplicateInfo,
       stayDuration,
+      expectedInfo,
+      rawAreaAddress,
       record,
-      rawCells: cells,
     });
   }
 
   return previewRows;
 }
 
-function applyTextFormatToColumns(ws, colIndexes = [], totalRows = 200) {
+function applyTextFormatToColumns(ws, colIndexes = [], totalRows = 300) {
   for (let r = 1; r <= totalRows; r++) {
     for (const c of colIndexes) {
       const ref = XLSX.utils.encode_cell({ r, c });
@@ -677,88 +771,80 @@ function applyTextFormatToColumns(ws, colIndexes = [], totalRows = 200) {
   }
 }
 
+/**
+ * Tải file Excel mẫu đúng 15 cột chuẩn + sheet Danh_Muc_Tham_Chieu.
+ */
 export function downloadExcelTemplate(areas = []) {
   const wb = XLSX.utils.book_new();
   const sampleArea1 = areas[0]?.name || 'Tổ dân phố 1';
   const sampleArea2 = areas[1]?.name || sampleArea1;
 
-  // Sheet 1: Cong_Dan_Viet_Nam
-  const vnHeaders = TEMPLATE_VN_COLUMNS.map((c) => c.label);
-  const vnSample = [
+  const headers15 = TEMPLATE_15_COLUMNS.map((c) => c.label);
+  const sampleRows = [
     [
       'Nguyễn Văn Minh',
       '15/04/1992',
       'Nam',
+      'Việt Nam',
       '019092004512',
-      'Phường Quyết Thắng, TP. Thái Nguyên',
-      'Số 12 Ngõ 45 Đường Quyết Thắng, TP. Thái Nguyên',
-      '0912345678',
-      'Kỹ sư cơ khí',
-      'Tạm trú',
-      sampleArea1,
-      'Số 28 Đường Quyết Thắng',
-      'Người thuê trọ',
-      'Thuê trọ đi làm',
       '01/12/2026',
+      '6 tháng',
       '01/06/2027',
-      'Có',
-      'Nguyễn Gia Bảo - 12/05/2018 - Nam - Việt Nam',
+      'P.204',
+      'Nhà trọ Xanh Lá',
+      `Số 28 Đường Quyết Thắng, ${sampleArea1}`,
+      'Phường Quyết Thắng',
+      'Thái Nguyên',
+      'Thuê trọ đi làm',
+      'Số CCCD bắt đầu bằng 0 giữ nguyên định dạng Text',
     ],
-  ];
-  const wsVn = XLSX.utils.aoa_to_sheet([vnHeaders, ...vnSample]);
-  wsVn['!cols'] = [
-    { wch: 24 }, { wch: 14 }, { wch: 10 }, { wch: 16 }, { wch: 28 }, { wch: 32 },
-    { wch: 15 }, { wch: 18 }, { wch: 14 }, { wch: 20 }, { wch: 30 }, { wch: 16 },
-    { wch: 24 }, { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 38 },
-  ];
-  // Định dạng Text (@) cho Số CCCD (col 3) & Số điện thoại (col 6)
-  applyTextFormatToColumns(wsVn, [3, 6], 200);
-  XLSX.utils.book_append_sheet(wb, wsVn, 'Cong_Dan_Viet_Nam');
-
-  // Sheet 2: Nguoi_Nuoc_Ngoai
-  const nnnHeaders = TEMPLATE_FOREIGNER_COLUMNS.map((c) => c.label);
-  const nnnSample = [
     [
       'Kenji Takahashi',
       '27/03/1986',
       'Nam',
       'Nhật Bản',
       'TK8849201',
-      'Thị thực',
-      'LĐ2',
-      'VN-LD2-90112',
-      '10/11/2026',
-      '10/11/2027',
-      '15/11/2026',
-      'Sân bay Nội Bài',
-      'Chuyên gia chuyển giao công nghệ',
-      'Công ty Cơ khí Phương Đông',
-      sampleArea2,
-      'Khách sạn Hoàng Gia Thái Nguyên, Đường Z115',
-      '0905112200',
       '16/11/2026',
-      '16/05/2027',
-      'Không',
-      '',
+      '180 ngày',
+      '15/05/2027',
+      'P.402',
+      'Khách sạn Hoàng Gia Thái Nguyên',
+      `Số 88 Đường Z115, ${sampleArea2}`,
+      'Phường Quyết Thắng',
+      'Thái Nguyên',
+      'Chuyên gia chuyển giao công nghệ',
+      'Tự động nhận diện là Người nước ngoài từ cột Quốc tịch',
     ],
   ];
-  const wsNnn = XLSX.utils.aoa_to_sheet([nnnHeaders, ...nnnSample]);
-  wsNnn['!cols'] = [
-    { wch: 24 }, { wch: 14 }, { wch: 10 }, { wch: 14 }, { wch: 16 }, { wch: 15 },
-    { wch: 16 }, { wch: 20 }, { wch: 14 }, { wch: 18 }, { wch: 14 }, { wch: 20 },
-    { wch: 28 }, { wch: 26 }, { wch: 20 }, { wch: 32 }, { wch: 15 }, { wch: 14 },
-    { wch: 18 }, { wch: 16 }, { wch: 38 },
-  ];
-  // Định dạng Text (@) cho Số hộ chiếu (col 4), Số thị thực/Thẻ tạm trú (col 7), SĐT (col 16)
-  applyTextFormatToColumns(wsNnn, [4, 7, 16], 200);
-  XLSX.utils.book_append_sheet(wb, wsNnn, 'Nguoi_Nuoc_Ngoai');
 
-  // Sheet 3: Danh_Muc_Tham_Chieu
+  const wsMain = XLSX.utils.aoa_to_sheet([headers15, ...sampleRows]);
+  wsMain['!cols'] = [
+    { wch: 24 }, // 1. Họ và tên
+    { wch: 13 }, // 2. Ngày sinh
+    { wch: 11 }, // 3. Giới tính
+    { wch: 15 }, // 4. Quốc tịch
+    { wch: 22 }, // 5. Số hộ chiếu/Số CCCD
+    { wch: 13 }, // 6. Ngày đến
+    { wch: 28 }, // 7. Thời gian dự kiến tạm trú tại CSLT
+    { wch: 24 }, // 8. Thời hạn được phép tạm trú
+    { wch: 12 }, // 9. Số phòng
+    { wch: 26 }, // 10. Cơ sở lưu trú
+    { wch: 34 }, // 11. Khu vực/địa chỉ
+    { wch: 20 }, // 12. Phường/xã
+    { wch: 16 }, // 13. Tỉnh thành
+    { wch: 26 }, // 14. Mục đích nhập cảnh
+    { wch: 30 }, // 15. Ghi chú
+  ];
+  // Định dạng sẵn cột 5 (index 4: Số hộ chiếu/Số CCCD) dạng Text (@)
+  applyTextFormatToColumns(wsMain, [4], 300);
+  XLSX.utils.book_append_sheet(wb, wsMain, 'Danh_Sach_Cu_Tru');
+
+  // Sheet 2: Danh_Muc_Tham_Chieu
   const refRows = [
-    ['DANH MỤC THAM CHIẾU ĐỂ ĐIỀN FILE EXCEL CHUẨN', '', '', ''],
+    ['DANH MỤC THAM CHIẾU & HƯỚNG DẪN ĐIỀN BIỂU MẪU 15 CỘT', '', '', ''],
     ['', '', '', ''],
     ['1. DANH SÁCH KHU VỰC ĐỊA BÀN HIỆN CÓ TRONG HỆ THỐNG', '', '', ''],
-    ['STT', 'Tên khu vực địa bàn (copy đúng tên này)', 'Mã địa bàn', 'Mô tả'],
+    ['STT', 'Tên khu vực địa bàn', 'Mã địa bàn', 'Mô tả'],
   ];
   if (areas.length === 0) {
     refRows.push([1, 'Tổ dân phố 1', 'TDP-01', 'Chưa có địa bàn trên hệ thống']);
@@ -769,49 +855,59 @@ export function downloadExcelTemplate(areas = []) {
   }
 
   refRows.push(['', '', '', '']);
-  refRows.push(['2. BẢNG 26 KÝ HIỆU THỊ THỰC CHUẨN VIỆT NAM (NG1 .. SQ)', '', '', '']);
-  refRows.push(['Ký hiệu', 'Mô tả đối tượng cấp thị thực', '', '']);
-  VISA_SYMBOLS.forEach((sym) => {
-    refRows.push([sym.code, sym.description, '', '']);
-  });
-
-  refRows.push(['', '', '', '']);
-  refRows.push(['3. CÁC GIÁ TRỊ CHUẨN KHÁC & LƯU Ý NHẬP LIỆU', '', '', '']);
-  refRows.push(['Loại cư trú (Việt Nam)', 'Thường trú | Tạm trú | Lưu trú', '', '']);
-  refRows.push(['Loại cư trú (Người nước ngoài)', 'Tạm trú | Lưu trú', '', '']);
-  refRows.push(['Loại giấy tờ (NNN)', 'Thẻ tạm trú | Thị thực | Miễn thị thực', '', '']);
-  refRows.push(['Định dạng ngày tháng', 'dd/mm/yyyy (ví dụ: 06/12/2026) hoặc định dạng Date của Excel', '', '']);
-  refRows.push(['Cột CCCD / Hộ chiếu / SĐT', 'Đã định dạng sẵn dạng Text (@) để giữ nguyên số 0 ở đầu', '', '']);
+  refRows.push(['2. QUY TẮC TỰ ĐỘNG PHÂN LOẠI (VIỆT NAM / NƯỚC NGOÀI)', '', '', '']);
   refRows.push([
-    'Cột Thông tin/Quốc tịch trẻ em',
-    'Mẫu: Họ tên - dd/mm/yyyy - Giới tính - Quốc tịch (nhiều trẻ ngăn cách bằng dấu ; )',
+    'Công dân Việt Nam',
+    'Điền Quốc tịch là "Việt Nam" (hoặc để trống nếu Số giấy tờ là 12 chữ số CCCD)',
+    '',
+    '',
+  ]);
+  refRows.push([
+    'Người nước ngoài',
+    'Điền Quốc tịch nước ngoài (VD: Nhật Bản, Hàn Quốc, Trung Quốc, JPN, KOR...)',
+    '',
+    '',
+  ]);
+  refRows.push([
+    'Cột Số hộ chiếu/Số CCCD',
+    'Đã định dạng sẵn dạng Text (@) để Excel không làm mất số 0 ở đầu',
+    '',
+    '',
+  ]);
+  refRows.push([
+    'Định dạng ngày tháng',
+    'dd/mm/yyyy (hoặc dd/mm/yyyy HH:mm, hoặc kiểu Date của Excel)',
     '',
     '',
   ]);
 
+  refRows.push(['', '', '', '']);
+  refRows.push(['3. BẢNG 26 KÝ HIỆU THỊ THỰC THAM KHẢO (NG1 .. SQ)', '', '', '']);
+  refRows.push(['Ký hiệu', 'Mô tả đối tượng', '', '']);
+  VISA_SYMBOLS.forEach((sym) => {
+    refRows.push([sym.code, sym.description, '', '']);
+  });
+
   const wsRef = XLSX.utils.aoa_to_sheet(refRows);
-  wsRef['!cols'] = [{ wch: 28 }, { wch: 52 }, { wch: 18 }, { wch: 42 }];
+  wsRef['!cols'] = [{ wch: 28 }, { wch: 56 }, { wch: 16 }, { wch: 42 }];
   XLSX.utils.book_append_sheet(wb, wsRef, 'Danh_Muc_Tham_Chieu');
 
-  XLSX.writeFile(wb, 'mau-nhap-cu-tru-cong-an-quyet-thang.xlsx', { cellStyles: true });
+  XLSX.writeFile(wb, 'mau-nhap-cu-tru-15-cot-quyet-thang.xlsx', { cellStyles: true });
 }
 
-export function exportErrorRowsToExcel(errorRows = [], subjectType = 'vietnamese') {
+export function exportErrorRowsToExcel(errorRows = []) {
   if (!errorRows || errorRows.length === 0) return;
 
-  const isForeigner = subjectType === 'foreigner';
-  const defs = isForeigner ? TEMPLATE_FOREIGNER_COLUMNS : TEMPLATE_VN_COLUMNS;
-  const headers = ['Dòng Excel gốc', ...defs.map((d) => d.label), 'Chi tiết lỗi cần sửa'];
-
+  const headers = ['Dòng Excel gốc', ...TEMPLATE_15_COLUMNS.map((d) => d.label), 'Chi tiết lỗi cần sửa'];
   const rows = errorRows.map((item) => {
     const r = item.record || {};
     const errText = Object.values(item.cellErrors || {}).join(' | ');
-    const vals = defs.map((d) => {
-      if (d.key === 'dob' || d.key === 'registration_date' || d.key === 'expiry_date' || d.key === 'visa_issue_date' || d.key === 'visa_expiry_date' || d.key === 'entry_date') {
+    const vals = TEMPLATE_15_COLUMNS.map((d) => {
+      if (d.key === 'dob' || d.key === 'registration_date' || d.key === 'expiry_date') {
         return r[d.key] ? formatDate(r[d.key]) : '';
       }
-      if (d.key === 'has_children') {
-        return r.has_children ? 'Có' : 'Không';
+      if (d.key === 'area_address') {
+        return item.rawAreaAddress || r.address || '';
       }
       return r[d.key] ?? '';
     });
@@ -819,20 +915,11 @@ export function exportErrorRowsToExcel(errorRows = [], subjectType = 'vietnamese
   });
 
   const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
-  ws['!cols'] = headers.map((_, idx) => ({ wch: idx === headers.length - 1 ? 45 : 20 }));
-
-  // Giữ định dạng Text (@) cho các cột CCCD / Hộ chiếu / SĐT / Số thị thực (cộng thêm 1 vì cột đầu là Dòng Excel gốc)
-  const textCols = [];
-  defs.forEach((d, idx) => {
-    if (d.textFormat) textCols.push(idx + 1);
-  });
-  applyTextFormatToColumns(ws, textCols, rows.length);
+  ws['!cols'] = headers.map((_, idx) => ({ wch: idx === headers.length - 1 ? 48 : 20 }));
+  // Cột 5 của biểu 15 cột nằm ở index 5 (sau cột Dòng Excel gốc)
+  applyTextFormatToColumns(ws, [5], rows.length);
 
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(
-    wb,
-    ws,
-    isForeigner ? 'Dong_Loi_Nguoi_Nuoc_Ngoai' : 'Dong_Loi_Cong_Dan_VN'
-  );
-  XLSX.writeFile(wb, `dong-loi-nhap-excel-${isForeigner ? 'nnn' : 'vn'}.xlsx`, { cellStyles: true });
+  XLSX.utils.book_append_sheet(wb, ws, 'Dong_Loi_Can_Sua');
+  XLSX.writeFile(wb, 'dong-loi-nhap-excel-15-cot.xlsx', { cellStyles: true });
 }

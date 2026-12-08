@@ -160,9 +160,9 @@ async function queryFilteredResidents(user, query) {
   if (String(search).trim()) {
     const q = `%${String(search).trim().toLowerCase()}%`;
     conditions.push(
-      `(lower(r.full_name) LIKE ? OR lower(r.id_number) LIKE ? OR lower(r.address) LIKE ? OR lower(r.phone) LIKE ? OR lower(r.hometown) LIKE ? OR lower(r.nationality) LIKE ? OR lower(r.visa_number) LIKE ? OR lower(COALESCE(r.visa_symbol, '')) LIKE ? OR lower(COALESCE(r.entry_doc_type, '')) LIKE ? OR lower(r.sponsor_name) LIKE ? OR lower(r.occupation) LIKE ? OR lower(r.job_position) LIKE ? OR lower(r.workplace) LIKE ? OR lower(r.workplace_address) LIKE ? OR lower(COALESCE(h.name, '')) LIKE ? OR lower(COALESCE(r.children_json, '')) LIKE ?)`
+      `(lower(r.full_name) LIKE ? OR lower(r.id_number) LIKE ? OR lower(r.address) LIKE ? OR lower(r.phone) LIKE ? OR lower(r.hometown) LIKE ? OR lower(r.nationality) LIKE ? OR lower(r.visa_number) LIKE ? OR lower(COALESCE(r.visa_symbol, '')) LIKE ? OR lower(COALESCE(r.entry_doc_type, '')) LIKE ? OR lower(r.sponsor_name) LIKE ? OR lower(r.occupation) LIKE ? OR lower(r.job_position) LIKE ? OR lower(r.workplace) LIKE ? OR lower(r.workplace_address) LIKE ? OR lower(COALESCE(r.room_number, '')) LIKE ? OR lower(COALESCE(r.accommodation_name, '')) LIKE ? OR lower(COALESCE(r.ward, '')) LIKE ? OR lower(COALESCE(r.province, '')) LIKE ? OR lower(COALESCE(r.entry_purpose, '')) LIKE ? OR lower(COALESCE(h.name, '')) LIKE ? OR lower(COALESCE(r.children_json, '')) LIKE ?)`
     );
-    params.push(q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q);
+    params.push(q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q);
   }
 
   const raw = await queryAll(
@@ -297,12 +297,18 @@ router.get(
         { key: 'work_permit_status', label: 'Giấy phép lao động (GPLĐ)' },
         { key: 'foreigner_category', label: 'Phân loại 04 diện (NNN)' },
         { key: 'household_name', label: 'Hộ / Cơ sở lưu trú' },
+        { key: 'accommodation_name', label: 'Cơ sở lưu trú (Excel)' },
+        { key: 'room_number', label: 'Số phòng' },
         { key: 'relationship', label: 'Quan hệ với chủ hộ' },
         { key: 'sponsor_name', label: 'Người bảo lãnh / Cơ sở tiếp nhận' },
         { key: 'area', label: 'Khu vực địa bàn' },
         { key: 'address', label: 'Địa chỉ cư trú' },
+        { key: 'ward', label: 'Phường/xã' },
+        { key: 'province', label: 'Tỉnh thành' },
         { key: 'residence_type', label: 'Loại hình cư trú' },
         { key: 'stay_reason', label: 'Lý do tạm trú / Mục đích' },
+        { key: 'entry_purpose', label: 'Mục đích nhập cảnh' },
+        { key: 'expected_stay_duration', label: 'Thời gian dự kiến tạm trú tại CSLT' },
         { key: 'entry_doc_type', label: 'Loại giấy tờ (Thẻ TT / Thị thực / Miễn TT)' },
         { key: 'visa_symbol', label: 'Ký hiệu thị thực' },
         { key: 'visa_type', label: 'Chi tiết loại Visa / Thẻ tạm trú' },
@@ -436,6 +442,7 @@ router.post(
     const {
       rows = [],
       duplicateMode = 'skip',
+      defaultAreaId = null,
       fileName = '',
       sheetName = '',
     } = req.body || {};
@@ -543,6 +550,25 @@ router.post(
         resolvedArea = areaByKey.get(normalizeAreaLookupKey(raw.area_name)) || null;
       } else if (raw.area) {
         resolvedArea = areaByKey.get(normalizeAreaLookupKey(raw.area)) || null;
+      }
+
+      // Khớp gần đúng nếu tên khu vực/địa chỉ có chứa tên hoặc mã địa bàn
+      if (!resolvedArea) {
+        const searchCandidate = normalizeAreaLookupKey(
+          [raw.area_name, raw.area, raw.address].filter(Boolean).join(' ')
+        );
+        if (searchCandidate) {
+          resolvedArea =
+            allAreas.find(
+              (a) =>
+                (a.name && searchCandidate.includes(normalizeAreaLookupKey(a.name))) ||
+                (a.code && searchCandidate.includes(normalizeAreaLookupKey(a.code)))
+            ) || null;
+        }
+      }
+
+      if (!resolvedArea && defaultAreaId && areaById.has(Number(defaultAreaId))) {
+        resolvedArea = areaById.get(Number(defaultAreaId));
       }
 
       if (!resolvedArea) {
@@ -663,6 +689,18 @@ router.post(
       }
       seenInFile.set(idNumber, true);
 
+      const cleanRoomNumber = String(raw.room_number || '').trim();
+      const cleanExpectedStay = String(raw.expected_stay_duration || '').trim();
+      const cleanAccommodationName = String(raw.accommodation_name || '').trim();
+      const cleanWard = String(raw.ward || '').trim();
+      const cleanProvince = String(raw.province || '').trim();
+      const cleanEntryPurpose = String(raw.entry_purpose || '').trim();
+      const cleanSponsorName =
+        subjectType === 'foreigner'
+          ? String(raw.sponsor_name || cleanAccommodationName || '').trim()
+          : '';
+      const cleanStayReason = String(raw.stay_reason || cleanEntryPurpose || '').trim();
+
       const prepared = {
         rowNum,
         subjectType,
@@ -688,7 +726,7 @@ router.post(
           subjectType === 'vietnamese'
             ? String(raw.relationship || 'Thành viên').trim() || 'Thành viên'
             : 'Khách lưu trú',
-        stay_reason: String(raw.stay_reason || '').trim(),
+        stay_reason: cleanStayReason,
         nationality,
         passport_expiry_date: cleanPassportExp,
         entry_doc_type: cleanEntryDocType,
@@ -699,7 +737,7 @@ router.post(
         visa_expiry_date: cleanVisaExp,
         entry_date: cleanEntryDate,
         entry_port: subjectType === 'foreigner' ? String(raw.entry_port || '').trim() : '',
-        sponsor_name: subjectType === 'foreigner' ? String(raw.sponsor_name || '').trim() : '',
+        sponsor_name: cleanSponsorName,
         sponsor_phone: subjectType === 'foreigner' ? String(raw.sponsor_phone || '').trim() : '',
         declaration_status:
           subjectType === 'foreigner'
@@ -713,6 +751,12 @@ router.post(
         hasChildren: childNorm.hasChildren,
         childrenCount: childNorm.childrenCount,
         childrenJson: childNorm.childrenJson,
+        room_number: cleanRoomNumber,
+        expected_stay_duration: cleanExpectedStay,
+        accommodation_name: cleanAccommodationName,
+        ward: cleanWard,
+        province: cleanProvince,
+        entry_purpose: cleanEntryPurpose,
       };
 
       const existing = existingByIdNum.get(idNumber);
@@ -746,7 +790,7 @@ router.post(
         if (pg) {
           for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
             const batch = toInsert.slice(i, i + BATCH_SIZE);
-            const rowTuple = `(${new Array(45).fill('?').join(', ')})`;
+            const rowTuple = `(${new Array(51).fill('?').join(', ')})`;
             const valuesSql = batch.map(() => rowTuple).join(', ');
             const params = [];
             for (const p of batch) {
@@ -792,6 +836,12 @@ router.post(
                 p.hasChildren,
                 p.childrenCount,
                 p.childrenJson,
+                p.room_number,
+                p.expected_stay_duration,
+                p.accommodation_name,
+                p.ward,
+                p.province,
+                p.entry_purpose,
                 req.user.id,
                 req.user.id,
                 now,
@@ -808,6 +858,7 @@ router.post(
                 entry_date, entry_port, sponsor_name, sponsor_phone, declaration_status,
                 job_position, workplace, workplace_address, work_permit_status, foreigner_category,
                 has_children, children_count, children_json,
+                room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
                 created_by, updated_by, created_at, updated_at
               ) VALUES ${valuesSql} RETURNING id`,
               params
@@ -854,8 +905,9 @@ router.post(
                 entry_date, entry_port, sponsor_name, sponsor_phone, declaration_status,
                 job_position, workplace, workplace_address, work_permit_status, foreigner_category,
                 has_children, children_count, children_json,
+                room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
                 created_by, updated_by, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ) VALUES (${new Array(51).fill('?').join(', ')})`,
               [
                 p.subjectType,
                 p.household_id,
@@ -898,6 +950,12 @@ router.post(
                 p.hasChildren,
                 p.childrenCount,
                 p.childrenJson,
+                p.room_number,
+                p.expected_stay_duration,
+                p.accommodation_name,
+                p.ward,
+                p.province,
+                p.entry_purpose,
                 req.user.id,
                 req.user.id,
                 now,
@@ -938,6 +996,7 @@ router.post(
                visa_issue_date = ?, visa_expiry_date = ?, entry_date = ?, entry_port = ?, sponsor_name = ?, sponsor_phone = ?,
                declaration_status = ?, job_position = ?, workplace = ?, workplace_address = ?, work_permit_status = ?,
                foreigner_category = ?, has_children = ?, children_count = ?, children_json = ?,
+               room_number = ?, expected_stay_duration = ?, accommodation_name = ?, ward = ?, province = ?, entry_purpose = ?,
                updated_by = ?, updated_at = ?
            WHERE id = ?`,
           [
@@ -981,6 +1040,12 @@ router.post(
             p.hasChildren,
             p.childrenCount,
             p.childrenJson,
+            p.room_number,
+            p.expected_stay_duration,
+            p.accommodation_name,
+            p.ward,
+            p.province,
+            p.entry_purpose,
             req.user.id,
             now,
             existing.id,
@@ -1312,6 +1377,13 @@ router.post(
       workplace_address = '',
       work_permit_status = '',
       foreigner_category = '',
+      // Trường mở rộng theo biểu mẫu 15 cột
+      room_number = '',
+      expected_stay_duration = '',
+      accommodation_name = '',
+      ward = '',
+      province = '',
+      entry_purpose = '',
     } = body;
 
     if (!full_name || !dob || !id_number || !area_id || !address) {
@@ -1433,8 +1505,9 @@ router.post(
           entry_date, entry_port, sponsor_name, sponsor_phone, declaration_status,
           job_position, workplace, workplace_address, work_permit_status, foreigner_category,
           has_children, children_count, children_json,
+          room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
           created_by, updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (${new Array(51).fill('?').join(', ')})`,
         [
           subjectType,
           finalHouseholdId,
@@ -1455,7 +1528,7 @@ router.post(
           subjectType === 'vietnamese' ? String(permanent_address || '').trim() : '',
           String(occupation || '').trim(),
           subjectType === 'vietnamese' ? String(relationship || 'Thành viên').trim() : 'Khách lưu trú',
-          String(stay_reason || '').trim(),
+          String(stay_reason || entry_purpose || '').trim(),
           subjectType === 'foreigner' ? String(nationality || '').trim() : 'Việt Nam',
           subjectType === 'foreigner' ? cleanPassportExp : null,
           cleanEntryDocType,
@@ -1466,7 +1539,7 @@ router.post(
           subjectType === 'foreigner' ? cleanVisaExp : null,
           subjectType === 'foreigner' ? cleanEntryDate : null,
           subjectType === 'foreigner' ? String(entry_port || '').trim() : '',
-          subjectType === 'foreigner' ? String(sponsor_name || '').trim() : '',
+          subjectType === 'foreigner' ? String(sponsor_name || accommodation_name || '').trim() : '',
           subjectType === 'foreigner' ? String(sponsor_phone || '').trim() : '',
           subjectType === 'foreigner' ? declaration_status || 'Đã khai báo' : 'Đã khai báo',
           subjectType === 'foreigner' ? String(job_position || '').trim() : '',
@@ -1477,6 +1550,12 @@ router.post(
           childNorm.hasChildren,
           childNorm.childrenCount,
           childNorm.childrenJson,
+          String(room_number || '').trim(),
+          String(expected_stay_duration || '').trim(),
+          String(accommodation_name || '').trim(),
+          String(ward || '').trim(),
+          String(province || '').trim(),
+          String(entry_purpose || '').trim(),
           req.user.id,
           req.user.id,
           now,
@@ -1710,6 +1789,7 @@ router.put(
           entry_date = ?, entry_port = ?, sponsor_name = ?, sponsor_phone = ?, declaration_status = ?,
           job_position = ?, workplace = ?, workplace_address = ?, work_permit_status = ?, foreigner_category = ?,
           has_children = ?, children_count = ?, children_json = ?,
+          room_number = ?, expected_stay_duration = ?, accommodation_name = ?, ward = ?, province = ?, entry_purpose = ?,
           updated_by = ?, updated_at = ?
          WHERE id = ?`,
         [
@@ -1756,6 +1836,12 @@ router.put(
           nextHasChildren,
           nextChildrenCount,
           nextChildrenJson,
+          String(body.room_number ?? existing.room_number ?? '').trim(),
+          String(body.expected_stay_duration ?? existing.expected_stay_duration ?? '').trim(),
+          String(body.accommodation_name ?? existing.accommodation_name ?? '').trim(),
+          String(body.ward ?? existing.ward ?? '').trim(),
+          String(body.province ?? existing.province ?? '').trim(),
+          String(body.entry_purpose ?? existing.entry_purpose ?? '').trim(),
           req.user.id,
           now,
           existing.id,

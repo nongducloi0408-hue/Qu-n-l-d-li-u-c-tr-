@@ -466,7 +466,7 @@ export function normalizeDateToIso(dateStr) {
     m = Number(isoMatch[2]);
     d = Number(isoMatch[3]);
   } else {
-    const viMatch = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    const viMatch = raw.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/);
     if (!viMatch) return null;
     d = Number(viMatch[1]);
     m = Number(viMatch[2]);

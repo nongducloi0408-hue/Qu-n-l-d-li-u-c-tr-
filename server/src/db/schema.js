@@ -19,12 +19,24 @@ async function ensureColumns() {
     { name: 'has_children', def: 'INTEGER NOT NULL DEFAULT 0' },
     { name: 'children_count', def: 'INTEGER NOT NULL DEFAULT 0' },
     { name: 'children_json', def: "TEXT NOT NULL DEFAULT '[]'" },
+    { name: 'room_number', def: "TEXT DEFAULT ''" },
+    { name: 'expected_stay_duration', def: "TEXT DEFAULT ''" },
+    { name: 'accommodation_name', def: "TEXT DEFAULT ''" },
+    { name: 'ward', def: "TEXT DEFAULT ''" },
+    { name: 'province', def: "TEXT DEFAULT ''" },
+    { name: 'entry_purpose', def: "TEXT DEFAULT ''" },
   ];
 
   const householdExtraCols = [
     { name: 'has_children', def: 'INTEGER NOT NULL DEFAULT 0' },
     { name: 'children_count', def: 'INTEGER NOT NULL DEFAULT 0' },
     { name: 'children_json', def: "TEXT NOT NULL DEFAULT '[]'" },
+    { name: 'room_number', def: "TEXT DEFAULT ''" },
+    { name: 'expected_stay_duration', def: "TEXT DEFAULT ''" },
+    { name: 'accommodation_name', def: "TEXT DEFAULT ''" },
+    { name: 'ward', def: "TEXT DEFAULT ''" },
+    { name: 'province', def: "TEXT DEFAULT ''" },
+    { name: 'entry_purpose', def: "TEXT DEFAULT ''" },
   ];
 
   if (pg) {
@@ -209,6 +221,12 @@ export async function createSchema() {
       has_children INTEGER NOT NULL DEFAULT 0,
       children_count INTEGER NOT NULL DEFAULT 0,
       children_json TEXT NOT NULL DEFAULT '[]',
+      room_number TEXT DEFAULT '',
+      expected_stay_duration TEXT DEFAULT '',
+      accommodation_name TEXT DEFAULT '',
+      ward TEXT DEFAULT '',
+      province TEXT DEFAULT '',
+      entry_purpose TEXT DEFAULT '',
 
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,

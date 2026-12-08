@@ -93,6 +93,14 @@ export default function ResidentFormModal({
     work_permit_status: resident?.work_permit_status ?? '',
     foreigner_category: resident?.foreigner_category || defaultForeignerCategory || 'Diện 4',
 
+    // Trường mở rộng theo biểu mẫu 15 cột
+    room_number: resident?.room_number ?? '',
+    expected_stay_duration: resident?.expected_stay_duration ?? '',
+    accommodation_name: resident?.accommodation_name ?? '',
+    ward: resident?.ward ?? '',
+    province: resident?.province ?? '',
+    entry_purpose: resident?.entry_purpose ?? '',
+
     // Trẻ em ở cùng (áp dụng cho cả VN và Người nước ngoài)
     has_children: Boolean(resident?.has_children),
     children_count:
@@ -1069,6 +1077,56 @@ export default function ResidentFormModal({
             </div>
 
             <div className="form-field">
+              <label className="form-label">Số phòng</label>
+              <input
+                className="input"
+                value={form.room_number}
+                onChange={(e) => setForm({ ...form, room_number: e.target.value })}
+                placeholder="VD: P.204, Phòng 05..."
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Cơ sở lưu trú (theo danh sách CSLT)</label>
+              <input
+                className="input"
+                value={form.accommodation_name}
+                onChange={(e) => setForm({ ...form, accommodation_name: e.target.value })}
+                placeholder="Tên nhà trọ, chung cư, cơ sở lưu trú..."
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Phường / Xã</label>
+              <input
+                className="input"
+                value={form.ward}
+                onChange={(e) => setForm({ ...form, ward: e.target.value })}
+                placeholder="VD: Phường Quyết Thắng"
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Tỉnh / Thành phố</label>
+              <input
+                className="input"
+                value={form.province}
+                onChange={(e) => setForm({ ...form, province: e.target.value })}
+                placeholder="VD: Thái Nguyên"
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Thời gian dự kiến tạm trú tại CSLT</label>
+              <input
+                className="input"
+                value={form.expected_stay_duration}
+                onChange={(e) => setForm({ ...form, expected_stay_duration: e.target.value })}
+                placeholder="VD: 30 ngày, 6 tháng..."
+              />
+            </div>
+
+            <div className="form-field">
               <label className="form-label">Quan hệ với chủ hộ</label>
               <select
                 className="select"
@@ -1490,6 +1548,66 @@ export default function ResidentFormModal({
                 value={form.address}
                 onChange={(e) => setForm({ ...form, address: e.target.value })}
                 placeholder="Số phòng, số nhà, tên cơ sở, tổ dân phố..."
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Số phòng</label>
+              <input
+                className="input"
+                value={form.room_number}
+                onChange={(e) => setForm({ ...form, room_number: e.target.value })}
+                placeholder="VD: P.402, Căn 1206..."
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Cơ sở lưu trú (tên trên phiếu/Excel)</label>
+              <input
+                className="input"
+                value={form.accommodation_name}
+                onChange={(e) => setForm({ ...form, accommodation_name: e.target.value })}
+                placeholder="Tên khách sạn, căn hộ, ký túc xá..."
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Phường / Xã</label>
+              <input
+                className="input"
+                value={form.ward}
+                onChange={(e) => setForm({ ...form, ward: e.target.value })}
+                placeholder="VD: Phường Quyết Thắng"
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Tỉnh / Thành phố</label>
+              <input
+                className="input"
+                value={form.province}
+                onChange={(e) => setForm({ ...form, province: e.target.value })}
+                placeholder="VD: Thái Nguyên"
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Thời gian dự kiến tạm trú tại CSLT</label>
+              <input
+                className="input"
+                value={form.expected_stay_duration}
+                onChange={(e) => setForm({ ...form, expected_stay_duration: e.target.value })}
+                placeholder="VD: 15 ngày, 01/12/2026 - 15/12/2026..."
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Mục đích nhập cảnh (theo biểu Excel)</label>
+              <input
+                className="input"
+                value={form.entry_purpose}
+                onChange={(e) => setForm({ ...form, entry_purpose: e.target.value })}
+                placeholder="VD: Du lịch, Làm việc, Học tập..."
               />
             </div>
 
