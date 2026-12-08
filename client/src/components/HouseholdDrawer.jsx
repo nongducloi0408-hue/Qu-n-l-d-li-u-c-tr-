@@ -125,6 +125,22 @@ export default function HouseholdDrawer({
                     {hh.capacity ? ` / ${hh.capacity} người` : ' người'}
                   </div>
                 </div>
+                {hh.management_unit ? (
+                  <div>
+                    <div className="detail-item-label">Đơn vị quản lý</div>
+                    <div className="detail-item-val">{hh.management_unit}</div>
+                  </div>
+                ) : null}
+                <div>
+                  <div className="detail-item-label">Trạng thái hoạt động</div>
+                  <div className="detail-item-val">
+                    <span className={`badge ${hh.status === 'Đã khóa' ? 'badge-danger' : 'badge-valid'}`}>
+                      {hh.status || 'Đang hoạt động'}
+                    </span>
+                    {hh.registered_date ? ` • ĐK: ${formatDate(hh.registered_date)}` : ''}
+                    {hh.locked_date ? ` • Khóa: ${formatDate(hh.locked_date)}` : ''}
+                  </div>
+                </div>
                 <div>
                   <div className="detail-item-label">Trẻ em ở cùng</div>
                   <div className="detail-item-val">

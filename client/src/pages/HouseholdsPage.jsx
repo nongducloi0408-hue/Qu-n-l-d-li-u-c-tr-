@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowUpDown, Download, Edit3, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { ArrowUpDown, Download, Edit3, FileSpreadsheet, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { apiRequest, downloadCsv } from '../api/client.js';
 import Modal from '../components/Modal.jsx';
 import { HOUSEHOLD_TYPES } from '../utils/constants.js';
-import { getEditableAreas, hasPerm } from '../utils/format.js';
+import { downloadCsltExcelTemplate } from '../utils/excelImport.js';
+import { formatDate, getEditableAreas, hasPerm } from '../utils/format.js';
 
 export default function HouseholdsPage({
   user,
@@ -11,6 +12,7 @@ export default function HouseholdsPage({
   syncVersion,
   onOpenHousehold,
   onAddHousehold,
+  onOpenExcelImport,
   onMutated,
 }) {
   const [filters, setFilters] = useState({
@@ -157,6 +159,23 @@ export default function HouseholdsPage({
         </div>
 
         <div className="header-actions">
+          {hasPerm(user, 'create') ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => downloadCsltExcelTemplate()}
+                title="Tải file Excel mẫu CSLT (8 cột)"
+              >
+                <Download size={16} /> Tải mẫu CSLT
+              </button>
+              {onOpenExcelImport ? (
+                <button type="button" className="btn btn-secondary" onClick={onOpenExcelImport}>
+                  <FileSpreadsheet size={16} /> Nhập Excel CSLT
+                </button>
+              ) : null}
+            </>
+          ) : null}
           {hasPerm(user, 'export') ? (
             <button type="button" className="btn btn-secondary" onClick={handleExport} disabled={exporting}>
               <Download size={16} /> {exporting ? 'Đang xuất...' : 'Xuất CSV'}
@@ -344,7 +363,14 @@ export default function HouseholdsPage({
                           />
                         </td>
                       ) : null}
-                      <td style={{ fontWeight: 700, color: '#1B5E20' }}>{h.code}</td>
+                      <td style={{ fontWeight: 700, color: '#1B5E20' }}>
+                        <div>{h.code}</div>
+                        {h.status === 'Đã khóa' ? (
+                          <span className="badge badge-danger" style={{ marginTop: 3 }}>
+                            Đã khóa{h.locked_date ? ` (${formatDate(h.locked_date)})` : ''}
+                          </span>
+                        ) : null}
+                      </td>
                       <td>
                         <div style={{ fontWeight: 600 }}>{h.name}</div>
                       </td>

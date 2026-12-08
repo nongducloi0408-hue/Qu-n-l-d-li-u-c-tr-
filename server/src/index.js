@@ -117,6 +117,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/areas', areaRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/households', householdRoutes);
+app.use('/api/accommodations', householdRoutes);
 app.use('/api/residents', residentRoutes);
 app.use('/api/events', eventRoutes);
 app.use('/api/reports', reportRoutes);

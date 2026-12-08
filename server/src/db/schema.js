@@ -41,6 +41,11 @@ async function ensureColumns() {
     { name: 'entry_purpose', def: "TEXT DEFAULT ''" },
     { name: 'actual_departure_date', def: 'TEXT DEFAULT NULL' },
     { name: 'checkout_by', def: "TEXT DEFAULT ''" },
+    { name: 'management_unit', def: "TEXT DEFAULT ''" },
+    { name: 'representative_name', def: "TEXT DEFAULT ''" },
+    { name: 'registered_date', def: 'TEXT DEFAULT NULL' },
+    { name: 'locked_date', def: 'TEXT DEFAULT NULL' },
+    { name: 'status', def: "TEXT NOT NULL DEFAULT 'Đang hoạt động'" },
   ];
 
   if (pg) {
@@ -76,6 +81,9 @@ async function ensureColumns() {
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_subject_area ON residents(subject_type, area_id);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_full_name ON residents(full_name);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_status ON residents(residence_status);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_households_name ON households(name);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_households_lower_name ON households(lower(name));');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_households_status ON households(status);');
 
   // Tự động phân loại Diện 1..4 cho các hồ sơ người nước ngoài cũ chưa có foreigner_category
   const missingCatRows = await queryAll(
@@ -171,6 +179,11 @@ export async function createSchema() {
       has_children INTEGER NOT NULL DEFAULT 0,
       children_count INTEGER NOT NULL DEFAULT 0,
       children_json TEXT NOT NULL DEFAULT '[]',
+      management_unit TEXT DEFAULT '',
+      representative_name TEXT DEFAULT '',
+      registered_date TEXT DEFAULT NULL,
+      locked_date TEXT DEFAULT NULL,
+      status TEXT NOT NULL DEFAULT 'Đang hoạt động',
       notes TEXT DEFAULT '',
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,

@@ -228,6 +228,7 @@ export default function App() {
               syncVersion={syncVersion}
               onOpenHousehold={(id) => setOpenHouseholdId(id)}
               onAddHousehold={() => setHouseholdFormState({ household: null })}
+              onOpenExcelImport={() => handleOpenExcelImport('accommodations')}
               onMutated={triggerSync}
             />
           ) : null}
@@ -265,9 +266,10 @@ export default function App() {
             <ExcelImportPage
               user={user}
               areas={areas}
-              defaultSubjectType={excelImportSubject}
+              defaultImportKind={excelImportSubject}
               onImported={triggerSync}
               onNavigateResidents={() => setActiveTab('residents')}
+              onNavigateHouseholds={() => setActiveTab('households')}
             />
           ) : null}
 

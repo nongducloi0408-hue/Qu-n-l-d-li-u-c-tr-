@@ -14,11 +14,17 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../api/client.js';
 import {
+  MAPPABLE_CSLT_FIELD_DEFS,
   MAPPABLE_FIELD_DEFS,
   autoMapColumns,
+  cleanSpaces,
+  detectSheetKind,
+  downloadCsltExcelTemplate,
   downloadExcelTemplate,
+  exportCsltErrorRowsToExcel,
   exportErrorRowsToExcel,
   readWorkbookInfo,
+  validateAndBuildAccommodationPreviewRows,
   validateAndBuildPreviewRows,
 } from '../utils/excelImport.js';
 import { formatDate, getEditableAreas, hasPerm } from '../utils/format.js';
@@ -29,8 +35,10 @@ const UPLOAD_BATCH_SIZE = 250;
 export default function ExcelImportPage({
   user,
   areas = [],
+  defaultImportKind = '',
   onImported,
   onNavigateResidents,
+  onNavigateHouseholds,
 }) {
   const fileInputRef = useRef(null);
   const accessibleAreas = useMemo(() => getEditableAreas(user, areas), [user, areas]);
@@ -42,6 +50,7 @@ export default function ExcelImportPage({
   const [fileName, setFileName] = useState('');
   const [workbookData, setWorkbookData] = useState(null);
   const [selectedSheet, setSelectedSheet] = useState('');
+  const [importKind, setImportKind] = useState(defaultImportKind === 'accommodations' ? 'accommodations' : 'residents');
   const [columnMapping, setColumnMapping] = useState({});
   const [showMapping, setShowMapping] = useState(false);
 
@@ -68,16 +77,29 @@ export default function ExcelImportPage({
     return workbookData.sheets[selectedSheet] || null;
   }, [workbookData, selectedSheet]);
 
-  const handleSelectSheet = useCallback((sheetName, sheetsObj) => {
+  const handleSelectSheet = useCallback((sheetName, sheetsObj, forcedKind = '') => {
     const sheet = sheetsObj?.[sheetName];
     if (!sheet) return;
+    const detectedKind = forcedKind || detectSheetKind(sheetName, sheet.headers);
     setSelectedSheet(sheetName);
-    setColumnMapping(autoMapColumns(sheet.headers));
+    setImportKind(detectedKind);
+    setColumnMapping(autoMapColumns(sheet.headers, detectedKind));
     setStatusFilter('ALL');
     setSubjectFilter('ALL');
     setPreviewPage(1);
     setImportResult(null);
   }, []);
+
+  const handleKindChange = (nextKind) => {
+    setImportKind(nextKind);
+    if (currentSheet) {
+      setColumnMapping(autoMapColumns(currentSheet.headers, nextKind));
+    }
+    setDuplicatesMap({});
+    setStatusFilter('ALL');
+    setSubjectFilter('ALL');
+    setPreviewPage(1);
+  };
 
   const handleFile = async (file) => {
     if (!file) return;
@@ -99,7 +121,14 @@ export default function ExcelImportPage({
 
       setFileName(file.name);
       setWorkbookData(info);
-      handleSelectSheet(info.sheetNames[0], info.sheets);
+      let initialSheet = info.sheetNames[0];
+      if (defaultImportKind) {
+        const preferred = info.sheetNames.find(
+          (s) => detectSheetKind(s, info.sheets[s]?.headers || []) === defaultImportKind
+        );
+        if (preferred) initialSheet = preferred;
+      }
+      handleSelectSheet(initialSheet, info.sheets);
     } catch (err) {
       setError(`Không thể đọc tệp Excel: ${err?.message || 'Tệp bị hỏng hoặc không đúng định dạng.'}`);
     }
@@ -107,8 +136,53 @@ export default function ExcelImportPage({
 
   useEffect(() => {
     let active = true;
+    if (!currentSheet) {
+      setDuplicatesMap({});
+      return undefined;
+    }
+
+    if (importKind === 'accommodations') {
+      const nameIdx = columnMapping.name;
+      const addrIdx = columnMapping.address;
+      if (nameIdx === undefined || nameIdx < 0 || addrIdx === undefined || addrIdx < 0) {
+        setDuplicatesMap({});
+        return undefined;
+      }
+
+      const items = currentSheet.rows
+        .map((r) => ({
+          name: cleanSpaces(r.cells?.[nameIdx]),
+          address: cleanSpaces(r.cells?.[addrIdx]),
+        }))
+        .filter((it) => it.name && it.address);
+
+      if (items.length === 0) {
+        setDuplicatesMap({});
+        return undefined;
+      }
+
+      setCheckingDups(true);
+      apiRequest('/accommodations/check-duplicates', {
+        method: 'POST',
+        body: { items },
+      })
+        .then((res) => {
+          if (active) setDuplicatesMap(res?.duplicates || {});
+        })
+        .catch(() => {
+          if (active) setDuplicatesMap({});
+        })
+        .finally(() => {
+          if (active) setCheckingDups(false);
+        });
+
+      return () => {
+        active = false;
+      };
+    }
+
     const idColIdx = columnMapping.id_number;
-    if (!currentSheet || idColIdx === undefined || idColIdx < 0) {
+    if (idColIdx === undefined || idColIdx < 0) {
       setDuplicatesMap({});
       return undefined;
     }
@@ -146,10 +220,21 @@ export default function ExcelImportPage({
     return () => {
       active = false;
     };
-  }, [currentSheet, columnMapping.id_number]);
+  }, [currentSheet, columnMapping.id_number, columnMapping.name, columnMapping.address, importKind]);
 
   const previewRows = useMemo(() => {
     if (!currentSheet) return [];
+    if (importKind === 'accommodations') {
+      return validateAndBuildAccommodationPreviewRows({
+        rawRows: currentSheet.rows,
+        columnMapping,
+        areas,
+        user,
+        defaultAreaId,
+        autoCreateAreas,
+        duplicatesMap,
+      });
+    }
     return validateAndBuildPreviewRows({
       rawRows: currentSheet.rows,
       columnMapping,
@@ -159,7 +244,7 @@ export default function ExcelImportPage({
       autoCreateAreas,
       duplicatesMap,
     });
-  }, [currentSheet, columnMapping, areas, user, defaultAreaId, autoCreateAreas, duplicatesMap]);
+  }, [currentSheet, columnMapping, importKind, areas, user, defaultAreaId, autoCreateAreas, duplicatesMap]);
 
   const stats = useMemo(() => {
     let valid = 0;
@@ -170,10 +255,15 @@ export default function ExcelImportPage({
     const newAreaNames = new Set();
 
     for (const r of previewRows) {
-      if (r.subjectType === 'foreigner') foreigner++;
-      else vietnamese++;
+      if (importKind !== 'accommodations') {
+        if (r.subjectType === 'foreigner') foreigner++;
+        else vietnamese++;
+      }
 
-      if (r.areaMatchedBy === 'will_create' && r.record.area_name) {
+      if (
+        (r.areaMatchedBy === 'will_create' || r.record?.areaSource === 'auto_create') &&
+        r.record?.area_name
+      ) {
         newAreaNames.add(r.record.area_name);
       }
 
@@ -190,7 +280,7 @@ export default function ExcelImportPage({
       foreigner,
       newAreasList: Array.from(newAreaNames),
     };
-  }, [previewRows]);
+  }, [previewRows, importKind]);
 
   const filteredPreview = useMemo(() => {
     return previewRows.filter((r) => {
@@ -241,6 +331,9 @@ export default function ExcelImportPage({
       const allErrors = [];
       const createdAreasSet = new Set();
 
+      const endpoint =
+        importKind === 'accommodations' ? '/accommodations/import-excel' : '/residents/import-excel';
+
       for (let b = 0; b < totalBatches; b++) {
         const start = b * UPLOAD_BATCH_SIZE;
         const slice = payloadRows.slice(start, start + UPLOAD_BATCH_SIZE);
@@ -251,7 +344,7 @@ export default function ExcelImportPage({
             : `Đang lưu ${payloadRows.length} dòng...`
         );
 
-        const res = await apiRequest('/residents/import-excel', {
+        const res = await apiRequest(endpoint, {
           method: 'POST',
           body: {
             rows: slice,
@@ -269,12 +362,13 @@ export default function ExcelImportPage({
         errorCount += Number(res?.errorCount || 0);
         if (Array.isArray(res?.errors)) allErrors.push(...res.errors);
         if (Array.isArray(res?.createdAreas)) {
-          res.createdAreas.forEach((a) => createdAreasSet.add(a));
+          res.createdAreas.forEach((a) => createdAreasSet.add(typeof a === 'string' ? a : a?.name));
         }
       }
 
-      const createdAreas = Array.from(createdAreasSet);
+      const createdAreas = Array.from(createdAreasSet).filter(Boolean);
       setImportResult({
+        importKind,
         insertedCount,
         updatedCount,
         skippedCount,
@@ -284,14 +378,23 @@ export default function ExcelImportPage({
         message: `Hoàn tất nhập Excel: Thêm mới ${insertedCount}, cập nhật ${updatedCount}, bỏ qua ${skippedCount}, lỗi ${errorCount}.`,
       });
 
-      const idList = payloadRows.map((r) => r.id_number).filter(Boolean);
-      if (idList.length > 0) {
-        apiRequest('/residents/check-duplicates', {
+      if (importKind === 'accommodations') {
+        apiRequest('/accommodations/check-duplicates', {
           method: 'POST',
-          body: { idNumbers: idList },
+          body: { items: payloadRows.map((r) => ({ name: r.name, address: r.address })) },
         })
           .then((dupRes) => setDuplicatesMap(dupRes?.duplicates || {}))
           .catch(() => {});
+      } else {
+        const idList = payloadRows.map((r) => r.id_number).filter(Boolean);
+        if (idList.length > 0) {
+          apiRequest('/residents/check-duplicates', {
+            method: 'POST',
+            body: { idNumbers: idList },
+          })
+            .then((dupRes) => setDuplicatesMap(dupRes?.duplicates || {}))
+            .catch(() => {});
+        }
       }
 
       if (onImported) onImported();
@@ -341,10 +444,17 @@ export default function ExcelImportPage({
         <div className="header-actions">
           <button
             type="button"
+            className="btn btn-secondary"
+            onClick={() => downloadCsltExcelTemplate()}
+          >
+            <Download size={16} /> Tải mẫu CSLT (8 cột)
+          </button>
+          <button
+            type="button"
             className="btn btn-accent"
             onClick={() => downloadExcelTemplate(areas)}
           >
-            <Download size={16} /> Tải file Excel mẫu
+            <Download size={16} /> Tải file Excel mẫu (18 cột)
           </button>
           {workbookData ? (
             <button type="button" className="btn btn-secondary" onClick={handleResetAll}>
@@ -390,7 +500,11 @@ export default function ExcelImportPage({
               . Dữ liệu đã được đồng bộ lên Dashboard, Biểu đồ &amp; Nhật ký thao tác.
             </div>
           </div>
-          {onNavigateResidents ? (
+          {importResult.importKind === 'accommodations' && onNavigateHouseholds ? (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onNavigateHouseholds}>
+              Xem danh sách Hộ &amp; CSLT
+            </button>
+          ) : onNavigateResidents ? (
             <button type="button" className="btn btn-primary btn-sm" onClick={onNavigateResidents}>
               Xem danh sách nhân khẩu
             </button>
@@ -421,10 +535,9 @@ export default function ExcelImportPage({
               <div style={{ fontSize: 16, fontWeight: 700, color: '#1b5e20', marginTop: 10 }}>
                 Kéo thả file Excel (.xlsx / .xls) vào đây hoặc bấm để chọn file từ máy
               </div>
-              <div style={{ fontSize: 13, color: '#546858', marginTop: 6, maxWidth: 740, lineHeight: 1.55 }}>
-                Hỗ trợ trực tiếp file xuất thực tế (như <code>1. XNCCC.xlsx</code> có tiêu đề ở dòng 10, cột{' '}
-                <code>GT</code>, <code>QT</code>, <code>Ngày đi thực tế</code>, <code>Người checkout</code>,{' '}
-                <code>Số lượng trẻ em đi kèm</code>, <code>Khu vực</code>...) lẫn biểu mẫu 15 cột chuẩn.
+              <div style={{ fontSize: 13, color: '#546858', marginTop: 6, maxWidth: 760, lineHeight: 1.55 }}>
+                Hỗ trợ trực tiếp cả file xuất thực tế <code>1. XNCCC.xlsx</code> (18 cột Người nước ngoài/Nhân khẩu) và{' '}
+                <code>2. CSLT.xlsx</code> (8 cột Cơ sở lưu trú có tiêu đề hành chính phía trên, tự nhận diện tiêu đề ở dòng 9) lẫn biểu mẫu chuẩn.
               </div>
               <button
                 type="button"
@@ -479,6 +592,18 @@ export default function ExcelImportPage({
                   </select>
                 </div>
 
+                <div className="filter-group" style={{ minWidth: 210 }}>
+                  <label className="filter-label">Phân hệ dữ liệu của Sheet</label>
+                  <select
+                    className="select"
+                    value={importKind}
+                    onChange={(e) => handleKindChange(e.target.value)}
+                  >
+                    <option value="residents">Nhân khẩu (VN &amp; NNN - 1. XNCCC)</option>
+                    <option value="accommodations">Hộ &amp; Cơ sở lưu trú (2. CSLT)</option>
+                  </select>
+                </div>
+
                 <div className="filter-group" style={{ minWidth: 240 }}>
                   <label className="filter-label">Địa bàn mặc định (nếu thiếu Khu vực)</label>
                   <select
@@ -496,7 +621,11 @@ export default function ExcelImportPage({
                 </div>
 
                 <div className="filter-group" style={{ minWidth: 230 }}>
-                  <label className="filter-label">Xử lý khi trùng CCCD / Hộ chiếu</label>
+                  <label className="filter-label">
+                    {importKind === 'accommodations'
+                      ? 'Xử lý khi trùng Tên cơ sở + Địa chỉ'
+                      : 'Xử lý khi trùng CCCD / Hộ chiếu'}
+                  </label>
                   <select
                     className="select"
                     value={duplicateMode}
@@ -529,7 +658,11 @@ export default function ExcelImportPage({
                     <button
                       type="button"
                       className="btn btn-danger"
-                      onClick={() => exportErrorRowsToExcel(errorRowsList)}
+                      onClick={() =>
+                        importKind === 'accommodations'
+                          ? exportCsltErrorRowsToExcel(errorRowsList)
+                          : exportErrorRowsToExcel(errorRowsList)
+                      }
                     >
                       <Download size={15} /> Xuất {errorRowsList.length} dòng lỗi
                     </button>
@@ -600,7 +733,7 @@ export default function ExcelImportPage({
                     Ghép cột linh hoạt (dòng tiêu đề #{currentSheet.headerRowNumber}):
                   </div>
                   <div className="excel-mapping-grid">
-                    {MAPPABLE_FIELD_DEFS.map((def) => (
+                    {(importKind === 'accommodations' ? MAPPABLE_CSLT_FIELD_DEFS : MAPPABLE_FIELD_DEFS).map((def) => (
                       <div key={def.key} className="excel-mapping-item">
                         <label className="form-label" style={{ fontSize: 12 }}>
                           {def.label} {def.required ? <span style={{ color: '#c62828' }}>*</span> : null}
@@ -659,7 +792,9 @@ export default function ExcelImportPage({
                 setPreviewPage(1);
               }}
             >
-              <AlertTriangle size={14} /> Trùng CCCD/Hộ chiếu: {stats.duplicate}
+              <AlertTriangle size={14} />{' '}
+              {importKind === 'accommodations' ? 'Trùng Cơ sở + Địa chỉ' : 'Trùng CCCD/Hộ chiếu'}:{' '}
+              {stats.duplicate}
               {checkingDups ? ' (đang kiểm tra...)' : ''}
             </button>
             <button
@@ -673,43 +808,165 @@ export default function ExcelImportPage({
               <XCircle size={14} /> Lỗi: {stats.error}
             </button>
 
-            <span style={{ borderLeft: '1px solid #d9e4d9', margin: '0 4px' }} />
+            {importKind !== 'accommodations' ? (
+              <>
+                <span style={{ borderLeft: '1px solid #d9e4d9', margin: '0 4px' }} />
 
-            <button
-              type="button"
-              className={`tab-pill ${subjectFilter === 'ALL' ? 'active' : ''}`}
-              onClick={() => {
-                setSubjectFilter('ALL');
-                setPreviewPage(1);
-              }}
-            >
-              Mọi đối tượng
-            </button>
-            <button
-              type="button"
-              className={`tab-pill ${subjectFilter === 'vietnamese' ? 'active' : ''}`}
-              onClick={() => {
-                setSubjectFilter('vietnamese');
-                setPreviewPage(1);
-              }}
-            >
-              Người Việt Nam: {stats.vietnamese}
-            </button>
-            <button
-              type="button"
-              className={`tab-pill ${subjectFilter === 'foreigner' ? 'active' : ''}`}
-              onClick={() => {
-                setSubjectFilter('foreigner');
-                setPreviewPage(1);
-              }}
-            >
-              Người nước ngoài: {stats.foreigner}
-            </button>
+                <button
+                  type="button"
+                  className={`tab-pill ${subjectFilter === 'ALL' ? 'active' : ''}`}
+                  onClick={() => {
+                    setSubjectFilter('ALL');
+                    setPreviewPage(1);
+                  }}
+                >
+                  Mọi đối tượng
+                </button>
+                <button
+                  type="button"
+                  className={`tab-pill ${subjectFilter === 'vietnamese' ? 'active' : ''}`}
+                  onClick={() => {
+                    setSubjectFilter('vietnamese');
+                    setPreviewPage(1);
+                  }}
+                >
+                  Người Việt Nam: {stats.vietnamese}
+                </button>
+                <button
+                  type="button"
+                  className={`tab-pill ${subjectFilter === 'foreigner' ? 'active' : ''}`}
+                  onClick={() => {
+                    setSubjectFilter('foreigner');
+                    setPreviewPage(1);
+                  }}
+                >
+                  Người nước ngoài: {stats.foreigner}
+                </button>
+              </>
+            ) : null}
           </div>
 
           <div className="card">
             <div className="table-wrap">
-              <table className="data-table">
+              {importKind === 'accommodations' ? (
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Dòng</th>
+                      <th>Trạng thái kiểm tra</th>
+                      <th>Cơ sở lưu trú</th>
+                      <th>Loại hình (gợi ý)</th>
+                      <th>Đơn vị quản lý</th>
+                      <th>Người đại diện</th>
+                      <th>Điện thoại</th>
+                      <th>Ngày đăng ký</th>
+                      <th>Địa bàn nhận diện</th>
+                      <th>Địa chỉ</th>
+                      <th>Ngày khóa</th>
+                      <th>Trạng thái HĐ</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedPreview.length === 0 ? (
+                      <tr>
+                        <td colSpan={12} className="empty-state">
+                          Không có dòng nào phù hợp với bộ lọc xem trước.
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedPreview.map((item) => {
+                        const r = item.record;
+                        const rowClass =
+                          item.status === 'valid'
+                            ? 'excel-row-valid'
+                            : item.status === 'duplicate'
+                            ? 'excel-row-dup'
+                            : 'excel-row-error';
+                        return (
+                          <tr key={item.rowNumber} className={rowClass}>
+                            <td>
+                              <strong>#{item.rowNumber}</strong>
+                            </td>
+                            <td>
+                              {item.status === 'valid' ? (
+                                <span className="badge badge-valid">Hợp lệ</span>
+                              ) : item.status === 'duplicate' ? (
+                                <div>
+                                  <span className="badge badge-warning">
+                                    {item.duplicateInfo?.source === 'file'
+                                      ? `Trùng dòng #${item.duplicateInfo.firstRowNumber}`
+                                      : duplicateMode === 'overwrite'
+                                      ? item.duplicateInfo?.canOverwrite
+                                        ? 'Trùng — Cập nhật đè'
+                                        : 'Trùng — Ngoài địa bàn'
+                                      : 'Trùng — Sẽ bỏ qua'}
+                                  </span>
+                                  {item.duplicateInfo?.code ? (
+                                    <div className="table-sub">
+                                      Đã có: [{item.duplicateInfo.code}] ({item.duplicateInfo.area_name})
+                                    </div>
+                                  ) : null}
+                                </div>
+                              ) : (
+                                <span className="badge badge-danger">
+                                  Lỗi ({Object.keys(item.cellErrors || {}).length})
+                                </span>
+                              )}
+                              {item.warnings?.length > 0 ? (
+                                <div className="table-sub" style={{ color: '#8a4b00', marginTop: 3 }}>
+                                  {item.warnings.join('; ')}
+                                </div>
+                              ) : null}
+                            </td>
+                            {renderCellWithErr(item, 'name', <strong>{r.name}</strong>)}
+                            <td>
+                              <span className="badge badge-type">{r.type}</span>
+                            </td>
+                            <td>{r.management_unit || '—'}</td>
+                            <td>{r.representative_name || '—'}</td>
+                            <td>{r.head_phone || '—'}</td>
+                            {renderCellWithErr(
+                              item,
+                              'registered_date',
+                              r.registered_date ? formatDate(r.registered_date) : ''
+                            )}
+                            {renderCellWithErr(
+                              item,
+                              'area_name',
+                              <div>
+                                <strong>{r.area_name || '—'}</strong>
+                                {r.areaSource === 'default' ? (
+                                  <div className="table-sub">(Mặc định)</div>
+                                ) : r.areaSource === 'auto_create' ? (
+                                  <div className="table-sub" style={{ color: '#8a4b00' }}>
+                                    (Tạo mới)
+                                  </div>
+                                ) : null}
+                              </div>
+                            )}
+                            {renderCellWithErr(item, 'address', r.address)}
+                            {renderCellWithErr(
+                              item,
+                              'locked_date',
+                              r.locked_date ? formatDate(r.locked_date) : ''
+                            )}
+                            <td>
+                              <span
+                                className={`badge ${
+                                  r.status === 'Đã khóa' ? 'badge-danger' : 'badge-valid'
+                                }`}
+                              >
+                                {r.status}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="data-table">
                 <thead>
                   <tr>
                     <th>Dòng</th>
@@ -852,6 +1109,7 @@ export default function ExcelImportPage({
                   )}
                 </tbody>
               </table>
+              )}
             </div>
 
             {totalPreviewPages > 1 ? (

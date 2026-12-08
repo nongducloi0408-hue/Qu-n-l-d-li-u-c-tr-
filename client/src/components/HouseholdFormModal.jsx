@@ -30,6 +30,10 @@ export default function HouseholdFormModal({ user, areas = [], household = null,
       : '',
     address: household?.address ?? '',
     capacity: household?.capacity ?? '',
+    management_unit: household?.management_unit ?? '',
+    registered_date: household?.registered_date ?? '',
+    locked_date: household?.locked_date ?? '',
+    status: household?.status ?? 'Đang hoạt động',
     has_children: Boolean(household?.has_children),
     children_count: household?.children_count ?? initialChildren.length ?? 0,
     children: initialChildren.map((c) => ({
@@ -126,8 +130,12 @@ export default function HouseholdFormModal({ user, areas = [], household = null,
     try {
       const payload = {
         ...form,
+        representative_name: form.head_name,
         area_id: Number(form.area_id),
         capacity: form.capacity ? Number(form.capacity) : null,
+        registered_date: form.registered_date || null,
+        locked_date: form.locked_date || null,
+        status: form.locked_date ? 'Đã khóa' : form.status || 'Đang hoạt động',
         children_count: form.has_children ? Number(form.children_count || form.children.length || 0) : 0,
         children: form.has_children ? form.children : [],
       };
@@ -254,6 +262,50 @@ export default function HouseholdFormModal({ user, areas = [], household = null,
             required
             value={form.address}
             onChange={(e) => setForm({ ...form, address: e.target.value })}
+          />
+        </div>
+
+        <div className="form-field">
+          <label className="form-label">Đơn vị quản lý</label>
+          <input
+            className="input"
+            value={form.management_unit}
+            onChange={(e) => setForm({ ...form, management_unit: e.target.value })}
+            placeholder="Ví dụ: CA Phường Quyết Thắng"
+          />
+        </div>
+
+        <div className="form-field">
+          <label className="form-label">Trạng thái hoạt động</label>
+          <select
+            className="select"
+            value={form.locked_date ? 'Đã khóa' : form.status}
+            onChange={(e) => setForm({ ...form, status: e.target.value })}
+          >
+            <option value="Đang hoạt động">Đang hoạt động</option>
+            <option value="Đã khóa">Đã khóa</option>
+          </select>
+        </div>
+
+        <div className="form-field">
+          <label className="form-label">Ngày đăng ký (dd/mm/yyyy)</label>
+          <DateInput
+            value={form.registered_date}
+            onChange={(iso) => setForm({ ...form, registered_date: iso })}
+          />
+        </div>
+
+        <div className="form-field">
+          <label className="form-label">Ngày khóa (nếu có)</label>
+          <DateInput
+            value={form.locked_date}
+            onChange={(iso) =>
+              setForm({
+                ...form,
+                locked_date: iso,
+                status: iso ? 'Đã khóa' : 'Đang hoạt động',
+              })
+            }
           />
         </div>
 

@@ -1,7 +1,7 @@
 import express from 'express';
-import { execute, queryAll, queryOne, runTransaction } from '../db/adapter.js';
+import { execute, isPostgres, queryAll, queryOne, runTransaction } from '../db/adapter.js';
 import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
-import { buildAreaFilter, canAccessArea, requirePermission } from '../middleware/rbac.js';
+import { buildAreaFilter, canAccessArea, hasPermission, requirePermission } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import {
@@ -28,8 +28,15 @@ function parseChildrenJson(raw) {
 
 function enrichHousehold(row) {
   const children = parseChildrenJson(row.children_json);
+  const repName = row.representative_name || row.head_name || '';
+  const status = row.status || (row.locked_date ? 'Đã khóa' : 'Đang hoạt động');
   return {
     ...row,
+    representative_name: repName,
+    management_unit: row.management_unit || '',
+    registered_date: row.registered_date || null,
+    locked_date: row.locked_date || null,
+    status,
     area: row.area_name || '',
     has_children: Boolean(row.has_children),
     children_count: Number(row.children_count || children.length || 0),
@@ -37,6 +44,55 @@ function enrichHousehold(row) {
     resident_count: row.resident_count !== undefined ? Number(row.resident_count || 0) : undefined,
     alert_count: row.alert_count !== undefined ? Number(row.alert_count || 0) : undefined,
   };
+}
+
+function normalizeLookupText(str) {
+  return String(str || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function makeAccommodationDupKey(name, address) {
+  return `${normalizeLookupText(name)}||${normalizeLookupText(address)}`;
+}
+
+function inferAccommodationTypeServer(name = '', explicitType = '') {
+  const cleanExplicit = String(explicitType || '').trim();
+  if (cleanExplicit) return cleanExplicit;
+  const s = normalizeLookupText(name);
+  if (s.includes('khách sạn') || s.includes('khach san') || s.includes('hotel')) {
+    return 'Khách sạn';
+  }
+  if (s.includes('nhà nghỉ') || s.includes('nha nghi') || /\bnn\b/.test(s)) {
+    return 'Nhà nghỉ';
+  }
+  if (s.includes('ký túc xá') || s.includes('ky tuc xa') || /\bktx\b/.test(s) || s.includes('nội trú')) {
+    return 'Ký túc xá';
+  }
+  if (s.includes('bệnh viện') || s.includes('benh vien') || s.includes('bênh viên')) {
+    return 'Bệnh viện';
+  }
+  if (s.includes('nhà trọ') || s.includes('nha tro') || s.includes('xóm trọ') || s.includes('nhatro') || s.includes('phòng trọ')) {
+    return 'Nhà trọ / Cho thuê';
+  }
+  if (s.includes('căn hộ') || s.includes('can ho') || s.includes('cho thuê')) {
+    return 'Căn hộ cho thuê';
+  }
+  if (
+    s.includes('chung cư') ||
+    s.includes('chung cu') ||
+    s.includes('tecco') ||
+    s.includes('teco') ||
+    s.includes('elite') ||
+    /^(ch|c|b|d|e)\s*\d{3,4}\b/i.test(String(name || '').trim())
+  ) {
+    return 'Chung cư';
+  }
+  if (s.includes('hộ gia đình') || s.includes('ho gia dinh') || s.includes('nhà riêng') || s.includes('nha rieng') || /^hộ\s+/i.test(s)) {
+    return 'Hộ gia đình';
+  }
+  return 'Cơ sở lưu trú khác';
 }
 
 function normalizeChildrenPayload({ has_children, children_count, children }) {
@@ -114,9 +170,9 @@ async function queryFilteredHouseholds(user, query) {
   if (String(search).trim()) {
     const q = `%${String(search).trim().toLowerCase()}%`;
     conditions.push(
-      `(lower(h.code) LIKE ? OR lower(h.name) LIKE ? OR lower(h.head_name) LIKE ? OR lower(h.address) LIKE ? OR lower(h.head_phone) LIKE ? OR lower(COALESCE(h.children_json, '')) LIKE ?)`
+      `(lower(h.code) LIKE ? OR lower(h.name) LIKE ? OR lower(h.head_name) LIKE ? OR lower(COALESCE(h.representative_name, '')) LIKE ? OR lower(COALESCE(h.management_unit, '')) LIKE ? OR lower(h.address) LIKE ? OR lower(h.head_phone) LIKE ? OR lower(COALESCE(h.children_json, '')) LIKE ?)`
     );
-    params.push(q, q, q, q, q, q);
+    params.push(q, q, q, q, q, q, q, q);
   }
 
   const allowedSort = {
@@ -216,10 +272,14 @@ router.get(
         { key: 'code', label: 'Mã hộ/cơ sở' },
         { key: 'name', label: 'Tên hộ/cơ sở' },
         { key: 'type', label: 'Loại hình' },
+        { key: 'management_unit', label: 'Đơn vị quản lý' },
         { key: 'head_name', label: 'Chủ hộ / Đại diện' },
         { key: 'head_phone', label: 'SĐT liên hệ' },
         { key: 'area', label: 'Khu vực địa bàn' },
         { key: 'address', label: 'Địa chỉ' },
+        { key: 'registered_date', label: 'Ngày đăng ký', accessor: (r) => formatDateVi(r.registered_date) },
+        { key: 'locked_date', label: 'Ngày khóa', accessor: (r) => formatDateVi(r.locked_date) },
+        { key: 'status', label: 'Trạng thái hoạt động' },
         { key: 'resident_count', label: 'Số nhân khẩu hiện tại' },
         {
           key: 'has_children',
@@ -254,6 +314,402 @@ router.get(
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="danh-sach-ho-cu-tru.csv"');
     res.send(csv);
+  })
+);
+
+router.post(
+  '/check-duplicates',
+  requirePermission('create'),
+  asyncHandler(async (req, res) => {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (items.length === 0) {
+      return res.json({ duplicates: {} });
+    }
+
+    const existingRows = await queryAll(
+      `SELECT h.id, h.code, h.name, h.address, h.area_id, h.status, a.name AS area_name
+       FROM households h
+       LEFT JOIN areas a ON h.area_id = a.id`
+    );
+
+    const existingMap = new Map();
+    for (const row of existingRows) {
+      existingMap.set(makeAccommodationDupKey(row.name, row.address), row);
+    }
+
+    const duplicates = {};
+    for (const item of items.slice(0, 5000)) {
+      const key = makeAccommodationDupKey(item?.name, item?.address);
+      if (!key || key === '||') continue;
+      const found = existingMap.get(key);
+      if (found) {
+        duplicates[key] = {
+          id: found.id,
+          code: found.code,
+          name: found.name,
+          address: found.address,
+          area_id: found.area_id,
+          area_name: found.area_name || '',
+          status: found.status || 'Đang hoạt động',
+          canOverwrite: canAccessArea(req.user, found.area_id),
+        };
+      }
+    }
+
+    res.json({ duplicates });
+  })
+);
+
+router.post(
+  '/import-excel',
+  requirePermission('create'),
+  asyncHandler(async (req, res) => {
+    const {
+      rows = [],
+      duplicateMode = 'skip',
+      autoCreateAreas = false,
+      defaultAreaId = null,
+      fileName = '',
+      sheetName = '',
+    } = req.body || {};
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return res.status(400).json({ message: 'Không có dòng dữ liệu cơ sở lưu trú nào để nhập.' });
+    }
+    if (rows.length > 5000) {
+      return res.status(400).json({ message: 'Mỗi đợt nhập Excel tối đa 5.000 dòng.' });
+    }
+
+    const cleanDupMode = duplicateMode === 'overwrite' ? 'overwrite' : 'skip';
+    if (cleanDupMode === 'overwrite' && !hasPermission(req.user, 'edit')) {
+      return res.status(403).json({
+        message: 'Tài khoản không có quyền chỉnh sửa (edit) để cập nhật đè cơ sở lưu trú đã có.',
+      });
+    }
+
+    const canManageAreas = Boolean(req.user?.isAdmin || hasPermission(req.user, 'manage_areas'));
+    const allAreas = await queryAll('SELECT id, name, code, sort_order FROM areas');
+    const areaById = new Map();
+    const areaByKey = new Map();
+    let maxSortOrder = 0;
+
+    for (const a of allAreas) {
+      areaById.set(Number(a.id), a);
+      if (a.name) areaByKey.set(normalizeLookupText(a.name), a);
+      if (a.code) areaByKey.set(normalizeLookupText(a.code), a);
+      if (Number(a.sort_order || 0) > maxSortOrder) maxSortOrder = Number(a.sort_order || 0);
+    }
+
+    let fallbackArea = null;
+    if (defaultAreaId && areaById.has(Number(defaultAreaId))) {
+      fallbackArea = areaById.get(Number(defaultAreaId));
+      if (!canAccessArea(req.user, fallbackArea.id)) {
+        return res.status(403).json({
+          message: `Địa bàn mặc định "${fallbackArea.name}" nằm ngoài phạm vi phụ trách của bạn.`,
+        });
+      }
+    }
+
+    const existingHouseholds = await queryAll(
+      `SELECT h.*, a.name AS area_name FROM households h LEFT JOIN areas a ON h.area_id = a.id`
+    );
+    const existingByDupKey = new Map();
+    const usedCodes = new Set();
+    for (const h of existingHouseholds) {
+      existingByDupKey.set(makeAccommodationDupKey(h.name, h.address), h);
+      if (h.code) usedCodes.add(String(h.code).trim().toUpperCase());
+    }
+
+    let autoCodeSeq = existingHouseholds.length + 1;
+    const nextUniqueCode = (explicitCode) => {
+      const clean = String(explicitCode || '').trim().toUpperCase();
+      if (clean && !usedCodes.has(clean)) {
+        usedCodes.add(clean);
+        return clean;
+      }
+      while (true) {
+        const candidate = `CSLT-${String(autoCodeSeq).padStart(4, '0')}`;
+        autoCodeSeq++;
+        if (!usedCodes.has(candidate)) {
+          usedCodes.add(candidate);
+          return candidate;
+        }
+      }
+    };
+
+    const now = getNowTimestamp();
+    const createdAreas = [];
+
+    const ensureAreaExists = async (suggestedName) => {
+      const cleanName = String(suggestedName || '').trim();
+      if (!cleanName) return null;
+      const existing = areaByKey.get(normalizeLookupText(cleanName));
+      if (existing) return existing;
+      if (!autoCreateAreas || !canManageAreas) return null;
+
+      maxSortOrder += 1;
+      const numMatch = cleanName.match(/(\d+)/);
+      const code = numMatch ? `TDP-${numMatch[1].padStart(2, '0')}` : `KV-${maxSortOrder}`;
+      const ins = await execute(
+        `INSERT INTO areas (name, code, sort_order, is_active, description, created_at, updated_at)
+         VALUES (?, ?, ?, 1, ?, ?, ?)`,
+        [cleanName, code, maxSortOrder, 'Tự động tạo khi nhập danh sách CSLT từ Excel', now, now]
+      );
+      const created = { id: ins.lastInsertRowid, name: cleanName, code, sort_order: maxSortOrder };
+      areaById.set(Number(created.id), created);
+      areaByKey.set(normalizeLookupText(created.name), created);
+      areaByKey.set(normalizeLookupText(created.code), created);
+      createdAreas.push(created);
+      return created;
+    };
+
+    const toInsert = [];
+    const toUpdate = [];
+    const errors = [];
+    let skippedCount = 0;
+    const seenInFile = new Set();
+
+    for (let idx = 0; idx < rows.length; idx++) {
+      const raw = rows[idx] || {};
+      const rowNum = Number(raw.rowNumber || idx + 2);
+      const name = String(raw.name || '').trim();
+      const address = String(raw.address || '').trim();
+      const repName = String(raw.representative_name || raw.head_name || '').trim() || name;
+      const headPhone = String(raw.head_phone || raw.phone || '').trim();
+      const managementUnit = String(raw.management_unit || '').trim();
+      const regDate = raw.registered_date ? normalizeDateToIso(raw.registered_date) : null;
+      const lockDate = raw.locked_date ? normalizeDateToIso(raw.locked_date) : null;
+      const status = lockDate ? 'Đã khóa' : String(raw.status || '').trim() || 'Đang hoạt động';
+      const type = inferAccommodationTypeServer(name, raw.type);
+
+      if (!name || !address) {
+        errors.push({
+          rowNumber: rowNum,
+          name,
+          address,
+          message: 'Thiếu Tên cơ sở lưu trú hoặc Địa chỉ.',
+        });
+        continue;
+      }
+
+      let resolvedArea = null;
+      if (raw.area_id && areaById.has(Number(raw.area_id))) {
+        resolvedArea = areaById.get(Number(raw.area_id));
+      } else if (raw.area_name) {
+        resolvedArea = areaByKey.get(normalizeLookupText(raw.area_name)) || null;
+      }
+      if (!resolvedArea && raw.detected_area_name) {
+        resolvedArea =
+          areaByKey.get(normalizeLookupText(raw.detected_area_name)) ||
+          (await ensureAreaExists(raw.detected_area_name));
+      }
+      if (!resolvedArea) {
+        resolvedArea = fallbackArea;
+      }
+
+      if (!resolvedArea) {
+        errors.push({
+          rowNumber: rowNum,
+          name,
+          address,
+          message: `Không xác định được khu vực địa bàn cho "${address}". Vui lòng chọn Địa bàn mặc định.`,
+        });
+        continue;
+      }
+
+      if (!canAccessArea(req.user, resolvedArea.id)) {
+        errors.push({
+          rowNumber: rowNum,
+          name,
+          address,
+          message: `Tài khoản không có quyền nhập cơ sở lưu trú tại "${resolvedArea.name}".`,
+        });
+        continue;
+      }
+
+      const dupKey = makeAccommodationDupKey(name, address);
+      if (seenInFile.has(dupKey)) {
+        skippedCount++;
+        continue;
+      }
+      seenInFile.add(dupKey);
+
+      const prepared = {
+        rowNum,
+        name,
+        type,
+        head_name: repName,
+        representative_name: repName,
+        head_phone: headPhone,
+        management_unit: managementUnit,
+        registered_date: regDate,
+        locked_date: lockDate,
+        status,
+        area_id: resolvedArea.id,
+        area_name: resolvedArea.name,
+        address,
+        notes: String(raw.notes || '').trim(),
+      };
+
+      const existing = existingByDupKey.get(dupKey);
+      if (existing) {
+        if (cleanDupMode === 'skip') {
+          skippedCount++;
+          continue;
+        }
+        if (!canAccessArea(req.user, existing.area_id)) {
+          errors.push({
+            rowNumber: rowNum,
+            name,
+            address,
+            message: `Cơ sở trùng đang thuộc "${existing.area_name}" nằm ngoài phạm vi phụ trách.`,
+          });
+          continue;
+        }
+        toUpdate.push({ existing, prepared });
+      } else {
+        prepared.code = nextUniqueCode(raw.code);
+        toInsert.push(prepared);
+      }
+    }
+
+    const pg = isPostgres();
+    const BATCH_SIZE = 250;
+    let insertedCount = 0;
+    let updatedCount = 0;
+
+    await runTransaction(async () => {
+      if (toInsert.length > 0) {
+        if (pg) {
+          for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
+            const batch = toInsert.slice(i, i + BATCH_SIZE);
+            const rowTuple = `(${new Array(21).fill('?').join(', ')})`;
+            const valuesSql = batch.map(() => rowTuple).join(', ');
+            const params = [];
+            for (const p of batch) {
+              params.push(
+                p.code,
+                p.name,
+                p.type,
+                p.head_name,
+                p.head_phone,
+                p.area_id,
+                p.address,
+                null,
+                0,
+                0,
+                '[]',
+                p.management_unit,
+                p.representative_name,
+                p.registered_date,
+                p.locked_date,
+                p.status,
+                p.notes,
+                req.user.id,
+                req.user.id,
+                now,
+                now
+              );
+            }
+            await queryAll(
+              `INSERT INTO households (
+                code, name, type, head_name, head_phone, area_id, address, capacity,
+                has_children, children_count, children_json,
+                management_unit, representative_name, registered_date, locked_date, status,
+                notes, created_by, updated_by, created_at, updated_at
+              ) VALUES ${valuesSql} RETURNING id`,
+              params
+            );
+            insertedCount += batch.length;
+          }
+        } else {
+          for (const p of toInsert) {
+            await execute(
+              `INSERT INTO households (
+                code, name, type, head_name, head_phone, area_id, address, capacity,
+                has_children, children_count, children_json,
+                management_unit, representative_name, registered_date, locked_date, status,
+                notes, created_by, updated_by, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                p.code,
+                p.name,
+                p.type,
+                p.head_name,
+                p.head_phone,
+                p.area_id,
+                p.address,
+                null,
+                0,
+                0,
+                '[]',
+                p.management_unit,
+                p.representative_name,
+                p.registered_date,
+                p.locked_date,
+                p.status,
+                p.notes,
+                req.user.id,
+                req.user.id,
+                now,
+                now,
+              ]
+            );
+            insertedCount++;
+          }
+        }
+      }
+
+      for (const { existing, prepared: p } of toUpdate) {
+        await execute(
+          `UPDATE households
+           SET name = ?, type = ?, head_name = ?, head_phone = ?, area_id = ?, address = ?,
+               management_unit = ?, representative_name = ?, registered_date = ?, locked_date = ?, status = ?,
+               notes = CASE WHEN ? != '' THEN ? ELSE notes END,
+               updated_by = ?, updated_at = ?
+           WHERE id = ?`,
+          [
+            p.name,
+            p.type,
+            p.head_name,
+            p.head_phone,
+            p.area_id,
+            p.address,
+            p.management_unit,
+            p.representative_name,
+            p.registered_date,
+            p.locked_date,
+            p.status,
+            p.notes,
+            p.notes,
+            req.user.id,
+            now,
+            existing.id,
+          ]
+        );
+        updatedCount++;
+      }
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'IMPORT_EXCEL',
+      entityType: 'household',
+      entityLabel: `Nhập Excel ${insertedCount + updatedCount} cơ sở lưu trú${fileName ? ` (${fileName})` : ''}`,
+      details: `Sheet: ${sheetName || 'N/A'} | Thêm mới: ${insertedCount} | Cập nhật đè: ${updatedCount} | Bỏ qua trùng: ${skippedCount} | Lỗi: ${errors.length}${
+        createdAreas.length > 0 ? ` | Tự tạo ${createdAreas.length} địa bàn mới` : ''
+      }`,
+    });
+
+    res.json({
+      insertedCount,
+      updatedCount,
+      skippedCount,
+      errorCount: errors.length,
+      errors,
+      createdAreas: createdAreas.map((a) => a.name),
+      message: `Hoàn tất nhập CSLT từ Excel: Thêm mới ${insertedCount}, cập nhật ${updatedCount}, bỏ qua ${skippedCount}, lỗi ${errors.length}.`,
+    });
   })
 );
 
@@ -440,7 +896,12 @@ router.post(
       name,
       type,
       head_name,
+      representative_name,
       head_phone = '',
+      management_unit = '',
+      registered_date = null,
+      locked_date = null,
+      status = '',
       area_id,
       address,
       capacity = null,
@@ -450,11 +911,16 @@ router.post(
       children = [],
     } = req.body || {};
 
-    if (!name || !type || !head_name || !area_id || !address) {
+    const finalRepName = String(representative_name || head_name || '').trim();
+    if (!name || !type || !finalRepName || !area_id || !address) {
       return res.status(400).json({
         message: 'Vui lòng nhập đầy đủ tên hộ/cơ sở, loại hình, chủ hộ, địa bàn quản lý và địa chỉ.',
       });
     }
+
+    const cleanRegDate = registered_date ? normalizeDateToIso(registered_date) : null;
+    const cleanLockDate = locked_date ? normalizeDateToIso(locked_date) : null;
+    const finalStatus = cleanLockDate ? 'Đã khóa' : String(status || '').trim() || 'Đang hoạt động';
 
     const childNorm = normalizeChildrenPayload({ has_children, children_count, children });
     if (!childNorm.ok) {
@@ -482,13 +948,14 @@ router.post(
       `INSERT INTO households (
         code, name, type, head_name, head_phone, area_id, address, capacity,
         has_children, children_count, children_json,
+        management_unit, representative_name, registered_date, locked_date, status,
         notes, created_by, updated_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         finalCode,
         String(name).trim(),
         String(type).trim(),
-        String(head_name).trim(),
+        finalRepName,
         String(head_phone || '').trim(),
         areaObj.id,
         String(address).trim(),
@@ -496,6 +963,11 @@ router.post(
         childNorm.hasChildren,
         childNorm.childrenCount,
         childNorm.childrenJson,
+        String(management_unit || '').trim(),
+        finalRepName,
+        cleanRegDate,
+        cleanLockDate,
+        finalStatus,
         String(notes || '').trim(),
         req.user.id,
         req.user.id,
@@ -542,7 +1014,12 @@ router.put(
       name,
       type,
       head_name,
+      representative_name,
       head_phone = '',
+      management_unit,
+      registered_date,
+      locked_date,
+      status,
       area_id,
       address,
       capacity = null,
@@ -551,6 +1028,25 @@ router.put(
       children_count,
       children,
     } = req.body || {};
+
+    const nextRepName = String(representative_name ?? head_name ?? existing.representative_name ?? existing.head_name).trim();
+    const nextRegDate =
+      registered_date !== undefined
+        ? registered_date
+          ? normalizeDateToIso(registered_date)
+          : null
+        : existing.registered_date;
+    const nextLockDate =
+      locked_date !== undefined
+        ? locked_date
+          ? normalizeDateToIso(locked_date)
+          : null
+        : existing.locked_date;
+    const nextStatus = nextLockDate
+      ? 'Đã khóa'
+      : status !== undefined && status !== ''
+      ? String(status).trim()
+      : existing.status || 'Đang hoạt động';
 
     const nextAreaId = area_id ? Number(area_id) : existing.area_id;
     const areaObj = await queryOne('SELECT id, name FROM areas WHERE id = ?', [nextAreaId]);
@@ -588,14 +1084,15 @@ router.put(
     await execute(
       `UPDATE households
        SET code = ?, name = ?, type = ?, head_name = ?, head_phone = ?, area_id = ?, address = ?, capacity = ?,
-           has_children = ?, children_count = ?, children_json = ?, notes = ?,
-           updated_by = ?, updated_at = ?
+           has_children = ?, children_count = ?, children_json = ?,
+           management_unit = ?, representative_name = ?, registered_date = ?, locked_date = ?, status = ?,
+           notes = ?, updated_by = ?, updated_at = ?
        WHERE id = ?`,
       [
         nextCode,
         String(name ?? existing.name).trim(),
         String(type ?? existing.type).trim(),
-        String(head_name ?? existing.head_name).trim(),
+        nextRepName,
         String(head_phone ?? existing.head_phone).trim(),
         areaObj.id,
         String(address ?? existing.address).trim(),
@@ -603,6 +1100,11 @@ router.put(
         childNorm.hasChildren,
         childNorm.childrenCount,
         childNorm.childrenJson,
+        String(management_unit ?? existing.management_unit ?? '').trim(),
+        nextRepName,
+        nextRegDate,
+        nextLockDate,
+        nextStatus,
         String(notes ?? existing.notes).trim(),
         req.user.id,
         getNowTimestamp(),
