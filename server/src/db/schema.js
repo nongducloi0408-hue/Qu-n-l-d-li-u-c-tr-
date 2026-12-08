@@ -25,6 +25,8 @@ async function ensureColumns() {
     { name: 'ward', def: "TEXT DEFAULT ''" },
     { name: 'province', def: "TEXT DEFAULT ''" },
     { name: 'entry_purpose', def: "TEXT DEFAULT ''" },
+    { name: 'actual_departure_date', def: 'TEXT DEFAULT NULL' },
+    { name: 'checkout_by', def: "TEXT DEFAULT ''" },
   ];
 
   const householdExtraCols = [
@@ -37,6 +39,8 @@ async function ensureColumns() {
     { name: 'ward', def: "TEXT DEFAULT ''" },
     { name: 'province', def: "TEXT DEFAULT ''" },
     { name: 'entry_purpose', def: "TEXT DEFAULT ''" },
+    { name: 'actual_departure_date', def: 'TEXT DEFAULT NULL' },
+    { name: 'checkout_by', def: "TEXT DEFAULT ''" },
   ];
 
   if (pg) {
@@ -227,6 +231,8 @@ export async function createSchema() {
       ward TEXT DEFAULT '',
       province TEXT DEFAULT '',
       entry_purpose TEXT DEFAULT '',
+      actual_departure_date TEXT DEFAULT NULL,
+      checkout_by TEXT DEFAULT '',
 
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,

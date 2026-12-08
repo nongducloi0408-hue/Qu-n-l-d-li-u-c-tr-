@@ -100,6 +100,8 @@ export default function ResidentFormModal({
     ward: resident?.ward ?? '',
     province: resident?.province ?? '',
     entry_purpose: resident?.entry_purpose ?? '',
+    actual_departure_date: resident?.actual_departure_date ?? '',
+    checkout_by: resident?.checkout_by ?? '',
 
     // Trẻ em ở cùng (áp dụng cho cả VN và Người nước ngoài)
     has_children: Boolean(resident?.has_children),
@@ -611,6 +613,7 @@ export default function ResidentFormModal({
         visa_issue_date: form.visa_issue_date || null,
         visa_expiry_date: form.visa_expiry_date || null,
         entry_date: form.entry_date || null,
+        actual_departure_date: form.actual_departure_date || null,
         visa_type:
           form.entry_doc_type === 'Thẻ tạm trú'
             ? 'Thẻ tạm trú (TRC)'
@@ -1127,6 +1130,24 @@ export default function ResidentFormModal({
             </div>
 
             <div className="form-field">
+              <label className="form-label">Ngày đi thực tế</label>
+              <DateInput
+                value={form.actual_departure_date || ''}
+                onChange={(iso) => setForm({ ...form, actual_departure_date: iso })}
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Người checkout</label>
+              <input
+                className="input"
+                value={form.checkout_by}
+                onChange={(e) => setForm({ ...form, checkout_by: e.target.value })}
+                placeholder="Tên cán bộ/người xác nhận checkout"
+              />
+            </div>
+
+            <div className="form-field">
               <label className="form-label">Quan hệ với chủ hộ</label>
               <select
                 className="select"
@@ -1608,6 +1629,24 @@ export default function ResidentFormModal({
                 value={form.entry_purpose}
                 onChange={(e) => setForm({ ...form, entry_purpose: e.target.value })}
                 placeholder="VD: Du lịch, Làm việc, Học tập..."
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Ngày đi thực tế</label>
+              <DateInput
+                value={form.actual_departure_date || ''}
+                onChange={(iso) => setForm({ ...form, actual_departure_date: iso })}
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label">Người checkout</label>
+              <input
+                className="input"
+                value={form.checkout_by}
+                onChange={(e) => setForm({ ...form, checkout_by: e.target.value })}
+                placeholder="Tên người thực hiện checkout"
               />
             </div>
 

@@ -160,9 +160,9 @@ async function queryFilteredResidents(user, query) {
   if (String(search).trim()) {
     const q = `%${String(search).trim().toLowerCase()}%`;
     conditions.push(
-      `(lower(r.full_name) LIKE ? OR lower(r.id_number) LIKE ? OR lower(r.address) LIKE ? OR lower(r.phone) LIKE ? OR lower(r.hometown) LIKE ? OR lower(r.nationality) LIKE ? OR lower(r.visa_number) LIKE ? OR lower(COALESCE(r.visa_symbol, '')) LIKE ? OR lower(COALESCE(r.entry_doc_type, '')) LIKE ? OR lower(r.sponsor_name) LIKE ? OR lower(r.occupation) LIKE ? OR lower(r.job_position) LIKE ? OR lower(r.workplace) LIKE ? OR lower(r.workplace_address) LIKE ? OR lower(COALESCE(r.room_number, '')) LIKE ? OR lower(COALESCE(r.accommodation_name, '')) LIKE ? OR lower(COALESCE(r.ward, '')) LIKE ? OR lower(COALESCE(r.province, '')) LIKE ? OR lower(COALESCE(r.entry_purpose, '')) LIKE ? OR lower(COALESCE(h.name, '')) LIKE ? OR lower(COALESCE(r.children_json, '')) LIKE ?)`
+      `(lower(r.full_name) LIKE ? OR lower(r.id_number) LIKE ? OR lower(r.address) LIKE ? OR lower(r.phone) LIKE ? OR lower(r.hometown) LIKE ? OR lower(r.nationality) LIKE ? OR lower(r.visa_number) LIKE ? OR lower(COALESCE(r.visa_symbol, '')) LIKE ? OR lower(COALESCE(r.entry_doc_type, '')) LIKE ? OR lower(r.sponsor_name) LIKE ? OR lower(r.occupation) LIKE ? OR lower(r.job_position) LIKE ? OR lower(r.workplace) LIKE ? OR lower(r.workplace_address) LIKE ? OR lower(COALESCE(r.room_number, '')) LIKE ? OR lower(COALESCE(r.accommodation_name, '')) LIKE ? OR lower(COALESCE(r.ward, '')) LIKE ? OR lower(COALESCE(r.province, '')) LIKE ? OR lower(COALESCE(r.entry_purpose, '')) LIKE ? OR lower(COALESCE(r.checkout_by, '')) LIKE ? OR lower(COALESCE(h.name, '')) LIKE ? OR lower(COALESCE(r.children_json, '')) LIKE ?)`
     );
-    params.push(q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q);
+    params.push(q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q, q);
   }
 
   const raw = await queryAll(
@@ -319,7 +319,9 @@ router.get(
         { key: 'entry_port', label: 'Cửa khẩu nhập cảnh' },
         { key: 'declaration_status', label: 'Trạng thái khai báo' },
         { key: 'residence_status', label: 'Trạng thái cư trú' },
-        { key: 'registration_date', label: 'Ngày đăng ký / Ngày đến', accessor: (r) => formatDateVi(r.registration_date) },
+        { key: 'registration_date', label: 'Ngày đến / Ngày đăng ký', accessor: (r) => formatDateVi(r.registration_date) },
+        { key: 'actual_departure_date', label: 'Ngày đi thực tế', accessor: (r) => formatDateVi(r.actual_departure_date) },
+        { key: 'checkout_by', label: 'Người checkout' },
         { key: 'expiry_date', label: 'Ngày hết hạn tạm trú tại địa bàn', accessor: (r) => formatDateVi(r.expiry_date) },
         {
           key: 'stay_duration_days',
@@ -430,9 +432,25 @@ router.post(
 
 function normalizeAreaLookupKey(str) {
   return String(str || '')
-    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
     .toLowerCase()
-    .replace(/\s+/g, ' ');
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function hasWholePhrase(haystackNorm, needleNorm) {
+  if (!haystackNorm || !needleNorm) return false;
+  const escaped = needleNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`).test(haystackNorm);
+}
+
+function makeAreaCodeFromName(name) {
+  const norm = normalizeAreaLookupKey(name).toUpperCase().replace(/\s+/g, '-');
+  return (norm || 'KV').slice(0, 24);
 }
 
 router.post(
@@ -443,6 +461,7 @@ router.post(
       rows = [],
       duplicateMode = 'skip',
       defaultAreaId = null,
+      autoCreateAreas = false,
       fileName = '',
       sheetName = '',
     } = req.body || {};
@@ -461,13 +480,64 @@ router.post(
       });
     }
 
-    const allAreas = await queryAll('SELECT id, name, code FROM areas');
+    const canAutoCreateArea = Boolean(
+      autoCreateAreas && (req.user.isAdmin || hasPermission(req.user, 'manage_areas'))
+    );
+
+    const allAreas = await queryAll('SELECT id, name, code, sort_order FROM areas ORDER BY sort_order ASC, id ASC');
     const areaById = new Map();
     const areaByKey = new Map();
+    let maxSortOrder = 0;
     for (const a of allAreas) {
       areaById.set(Number(a.id), a);
       if (a.name) areaByKey.set(normalizeAreaLookupKey(a.name), a);
       if (a.code) areaByKey.set(normalizeAreaLookupKey(a.code), a);
+      if (Number(a.sort_order || 0) > maxSortOrder) maxSortOrder = Number(a.sort_order || 0);
+    }
+
+    // Tự động tạo các Khu vực địa bàn mới nếu chưa có (khi cán bộ bật tùy chọn tự tạo)
+    const createdAreas = [];
+    if (canAutoCreateArea) {
+      const nowForArea = getNowTimestamp();
+      const missingAreaNames = new Map();
+      for (const raw of rows) {
+        const rawAreaName = String(raw?.area_name || raw?.area || '').trim();
+        if (!rawAreaName) continue;
+        const key = normalizeAreaLookupKey(rawAreaName);
+        if (!key || areaByKey.has(key)) continue;
+        if (!missingAreaNames.has(key)) {
+          missingAreaNames.set(key, rawAreaName);
+        }
+      }
+
+      if (missingAreaNames.size > 0) {
+        await runTransaction(async () => {
+          for (const [key, displayName] of missingAreaNames.entries()) {
+            const existingAgain = await queryOne('SELECT id, name, code FROM areas WHERE lower(name) = lower(?)', [
+              displayName,
+            ]);
+            if (existingAgain) {
+              areaById.set(Number(existingAgain.id), existingAgain);
+              areaByKey.set(key, existingAgain);
+              allAreas.push(existingAgain);
+              continue;
+            }
+            maxSortOrder += 1;
+            const areaCode = makeAreaCodeFromName(displayName);
+            const insArea = await execute(
+              `INSERT INTO areas (name, code, sort_order, is_active, description, created_at, updated_at)
+               VALUES (?, ?, ?, 1, ?, ?, ?)`,
+              [displayName, areaCode, maxSortOrder, 'Tự động tạo khi nhập Excel', nowForArea, nowForArea]
+            );
+            const newArea = { id: insArea.lastInsertRowid, name: displayName, code: areaCode };
+            areaById.set(Number(newArea.id), newArea);
+            areaByKey.set(key, newArea);
+            if (areaCode) areaByKey.set(normalizeAreaLookupKey(areaCode), newArea);
+            allAreas.push(newArea);
+            createdAreas.push(displayName);
+          }
+        });
+      }
     }
 
     const allHouseholds = await queryAll('SELECT id, code, name, area_id FROM households');
@@ -552,17 +622,18 @@ router.post(
         resolvedArea = areaByKey.get(normalizeAreaLookupKey(raw.area)) || null;
       }
 
-      // Khớp gần đúng nếu tên khu vực/địa chỉ có chứa tên hoặc mã địa bàn
+      // Khớp gần đúng theo ranh giới từ (tránh "TDP 14" khớp nhầm vào "TDP 1")
       if (!resolvedArea) {
         const searchCandidate = normalizeAreaLookupKey(
           [raw.area_name, raw.area, raw.address].filter(Boolean).join(' ')
         );
         if (searchCandidate) {
+          const sortedAreas = [...allAreas].sort((a, b) => (b.name || '').length - (a.name || '').length);
           resolvedArea =
-            allAreas.find(
+            sortedAreas.find(
               (a) =>
-                (a.name && searchCandidate.includes(normalizeAreaLookupKey(a.name))) ||
-                (a.code && searchCandidate.includes(normalizeAreaLookupKey(a.code)))
+                hasWholePhrase(searchCandidate, normalizeAreaLookupKey(a.name)) ||
+                hasWholePhrase(searchCandidate, normalizeAreaLookupKey(a.code))
             ) || null;
         }
       }
@@ -695,6 +766,10 @@ router.post(
       const cleanWard = String(raw.ward || '').trim();
       const cleanProvince = String(raw.province || '').trim();
       const cleanEntryPurpose = String(raw.entry_purpose || '').trim();
+      const cleanActualDeparture = raw.actual_departure_date
+        ? normalizeDateToIso(raw.actual_departure_date)
+        : null;
+      const cleanCheckoutBy = String(raw.checkout_by || '').trim();
       const cleanSponsorName =
         subjectType === 'foreigner'
           ? String(raw.sponsor_name || cleanAccommodationName || '').trim()
@@ -757,6 +832,8 @@ router.post(
         ward: cleanWard,
         province: cleanProvince,
         entry_purpose: cleanEntryPurpose,
+        actual_departure_date: cleanActualDeparture,
+        checkout_by: cleanCheckoutBy,
       };
 
       const existing = existingByIdNum.get(idNumber);
@@ -790,7 +867,7 @@ router.post(
         if (pg) {
           for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
             const batch = toInsert.slice(i, i + BATCH_SIZE);
-            const rowTuple = `(${new Array(51).fill('?').join(', ')})`;
+            const rowTuple = `(${new Array(53).fill('?').join(', ')})`;
             const valuesSql = batch.map(() => rowTuple).join(', ');
             const params = [];
             for (const p of batch) {
@@ -842,6 +919,8 @@ router.post(
                 p.ward,
                 p.province,
                 p.entry_purpose,
+                p.actual_departure_date,
+                p.checkout_by,
                 req.user.id,
                 req.user.id,
                 now,
@@ -859,6 +938,7 @@ router.post(
                 job_position, workplace, workplace_address, work_permit_status, foreigner_category,
                 has_children, children_count, children_json,
                 room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
+                actual_departure_date, checkout_by,
                 created_by, updated_by, created_at, updated_at
               ) VALUES ${valuesSql} RETURNING id`,
               params
@@ -906,8 +986,9 @@ router.post(
                 job_position, workplace, workplace_address, work_permit_status, foreigner_category,
                 has_children, children_count, children_json,
                 room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
+                actual_departure_date, checkout_by,
                 created_by, updated_by, created_at, updated_at
-              ) VALUES (${new Array(51).fill('?').join(', ')})`,
+              ) VALUES (${new Array(53).fill('?').join(', ')})`,
               [
                 p.subjectType,
                 p.household_id,
@@ -956,6 +1037,8 @@ router.post(
                 p.ward,
                 p.province,
                 p.entry_purpose,
+                p.actual_departure_date,
+                p.checkout_by,
                 req.user.id,
                 req.user.id,
                 now,
@@ -997,6 +1080,7 @@ router.post(
                declaration_status = ?, job_position = ?, workplace = ?, workplace_address = ?, work_permit_status = ?,
                foreigner_category = ?, has_children = ?, children_count = ?, children_json = ?,
                room_number = ?, expected_stay_duration = ?, accommodation_name = ?, ward = ?, province = ?, entry_purpose = ?,
+               actual_departure_date = ?, checkout_by = ?,
                updated_by = ?, updated_at = ?
            WHERE id = ?`,
           [
@@ -1046,6 +1130,8 @@ router.post(
             p.ward,
             p.province,
             p.entry_purpose,
+            p.actual_departure_date,
+            p.checkout_by,
             req.user.id,
             now,
             existing.id,
@@ -1077,7 +1163,9 @@ router.post(
       action: 'IMPORT_EXCEL',
       entityType: 'resident',
       entityLabel: `Nhập Excel ${insertedCount + updatedCount} nhân khẩu${fileName ? ` (${fileName})` : ''}`,
-      details: `Sheet: ${sheetName || 'N/A'} | Thêm mới: ${insertedCount} | Cập nhật đè: ${updatedCount} | Bỏ qua trùng: ${skippedCount} | Lỗi: ${errors.length}`,
+      details: `Sheet: ${sheetName || 'N/A'} | Thêm mới: ${insertedCount} | Cập nhật đè: ${updatedCount} | Bỏ qua trùng: ${skippedCount} | Lỗi: ${errors.length}${
+        createdAreas.length > 0 ? ` | Địa bàn mới tạo: ${createdAreas.join(', ')}` : ''
+      }`,
     });
 
     res.json({
@@ -1085,6 +1173,7 @@ router.post(
       updatedCount,
       skippedCount,
       errorCount: errors.length,
+      createdAreas,
       errors,
       message: `Hoàn tất nhập Excel: Thêm mới ${insertedCount}, cập nhật ${updatedCount}, bỏ qua ${skippedCount}, lỗi ${errors.length}.`,
     });
@@ -1384,6 +1473,8 @@ router.post(
       ward = '',
       province = '',
       entry_purpose = '',
+      actual_departure_date = null,
+      checkout_by = '',
     } = body;
 
     if (!full_name || !dob || !id_number || !area_id || !address) {
@@ -1506,8 +1597,9 @@ router.post(
           job_position, workplace, workplace_address, work_permit_status, foreigner_category,
           has_children, children_count, children_json,
           room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
+          actual_departure_date, checkout_by,
           created_by, updated_by, created_at, updated_at
-        ) VALUES (${new Array(51).fill('?').join(', ')})`,
+        ) VALUES (${new Array(53).fill('?').join(', ')})`,
         [
           subjectType,
           finalHouseholdId,
@@ -1556,6 +1648,8 @@ router.post(
           String(ward || '').trim(),
           String(province || '').trim(),
           String(entry_purpose || '').trim(),
+          actual_departure_date ? normalizeDateToIso(actual_departure_date) : null,
+          String(checkout_by || '').trim(),
           req.user.id,
           req.user.id,
           now,
@@ -1790,6 +1884,7 @@ router.put(
           job_position = ?, workplace = ?, workplace_address = ?, work_permit_status = ?, foreigner_category = ?,
           has_children = ?, children_count = ?, children_json = ?,
           room_number = ?, expected_stay_duration = ?, accommodation_name = ?, ward = ?, province = ?, entry_purpose = ?,
+          actual_departure_date = ?, checkout_by = ?,
           updated_by = ?, updated_at = ?
          WHERE id = ?`,
         [
@@ -1842,6 +1937,12 @@ router.put(
           String(body.ward ?? existing.ward ?? '').trim(),
           String(body.province ?? existing.province ?? '').trim(),
           String(body.entry_purpose ?? existing.entry_purpose ?? '').trim(),
+          body.actual_departure_date === undefined
+            ? existing.actual_departure_date ?? null
+            : body.actual_departure_date
+            ? normalizeDateToIso(body.actual_departure_date)
+            : null,
+          String(body.checkout_by ?? existing.checkout_by ?? '').trim(),
           req.user.id,
           now,
           existing.id,

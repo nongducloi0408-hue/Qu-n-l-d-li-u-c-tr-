@@ -14,16 +14,17 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../api/client.js';
 import {
-  STANDARD_15_FIELD_DEFS,
-  autoMap15Columns,
+  MAPPABLE_FIELD_DEFS,
+  autoMapColumns,
   downloadExcelTemplate,
   exportErrorRowsToExcel,
   readWorkbookInfo,
-  validateAndBuildPreviewRows15,
+  validateAndBuildPreviewRows,
 } from '../utils/excelImport.js';
 import { formatDate, getEditableAreas, hasPerm } from '../utils/format.js';
 
 const PREVIEW_PAGE_SIZE = 50;
+const UPLOAD_BATCH_SIZE = 250;
 
 export default function ExcelImportPage({
   user,
@@ -33,6 +34,9 @@ export default function ExcelImportPage({
 }) {
   const fileInputRef = useRef(null);
   const accessibleAreas = useMemo(() => getEditableAreas(user, areas), [user, areas]);
+  const canCreate = hasPerm(user, 'create');
+  const canEdit = hasPerm(user, 'edit');
+  const canManageAreas = Boolean(user?.isAdmin || hasPerm(user, 'manage_areas'));
 
   const [dragging, setDragging] = useState(false);
   const [fileName, setFileName] = useState('');
@@ -42,6 +46,7 @@ export default function ExcelImportPage({
   const [showMapping, setShowMapping] = useState(false);
 
   const [defaultAreaId, setDefaultAreaId] = useState('');
+  const [autoCreateAreas, setAutoCreateAreas] = useState(canManageAreas);
   const [duplicatesMap, setDuplicatesMap] = useState({});
   const [checkingDups, setCheckingDups] = useState(false);
   const [duplicateMode, setDuplicateMode] = useState('skip'); // 'skip' | 'overwrite'
@@ -50,11 +55,13 @@ export default function ExcelImportPage({
   const [previewPage, setPreviewPage] = useState(1);
 
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState('');
   const [error, setError] = useState('');
   const [importResult, setImportResult] = useState(null);
 
-  const canCreate = hasPerm(user, 'create');
-  const canEdit = hasPerm(user, 'edit');
+  useEffect(() => {
+    setAutoCreateAreas(canManageAreas);
+  }, [canManageAreas]);
 
   const currentSheet = useMemo(() => {
     if (!workbookData || !selectedSheet) return null;
@@ -65,7 +72,7 @@ export default function ExcelImportPage({
     const sheet = sheetsObj?.[sheetName];
     if (!sheet) return;
     setSelectedSheet(sheetName);
-    setColumnMapping(autoMap15Columns(sheet.headers));
+    setColumnMapping(autoMapColumns(sheet.headers));
     setStatusFilter('ALL');
     setSubjectFilter('ALL');
     setPreviewPage(1);
@@ -81,6 +88,7 @@ export default function ExcelImportPage({
 
     setError('');
     setImportResult(null);
+    setImportProgress('');
     try {
       const buf = await file.arrayBuffer();
       const info = readWorkbookInfo(buf);
@@ -97,7 +105,6 @@ export default function ExcelImportPage({
     }
   };
 
-  // Kiểm tra trùng Số hộ chiếu / Số CCCD trên CSDL
   useEffect(() => {
     let active = true;
     const idColIdx = columnMapping.id_number;
@@ -143,15 +150,16 @@ export default function ExcelImportPage({
 
   const previewRows = useMemo(() => {
     if (!currentSheet) return [];
-    return validateAndBuildPreviewRows15({
+    return validateAndBuildPreviewRows({
       rawRows: currentSheet.rows,
       columnMapping,
       areas,
       user,
       defaultAreaId,
+      autoCreateAreas,
       duplicatesMap,
     });
-  }, [currentSheet, columnMapping, areas, user, defaultAreaId, duplicatesMap]);
+  }, [currentSheet, columnMapping, areas, user, defaultAreaId, autoCreateAreas, duplicatesMap]);
 
   const stats = useMemo(() => {
     let valid = 0;
@@ -159,10 +167,15 @@ export default function ExcelImportPage({
     let errorCount = 0;
     let vietnamese = 0;
     let foreigner = 0;
+    const newAreaNames = new Set();
 
     for (const r of previewRows) {
       if (r.subjectType === 'foreigner') foreigner++;
       else vietnamese++;
+
+      if (r.areaMatchedBy === 'will_create' && r.record.area_name) {
+        newAreaNames.add(r.record.area_name);
+      }
 
       if (r.status === 'valid') valid++;
       else if (r.status === 'duplicate') duplicate++;
@@ -175,6 +188,7 @@ export default function ExcelImportPage({
       error: errorCount,
       vietnamese,
       foreigner,
+      newAreasList: Array.from(newAreaNames),
     };
   }, [previewRows]);
 
@@ -219,17 +233,56 @@ export default function ExcelImportPage({
     setImportResult(null);
     try {
       const payloadRows = readyToImportRows.map((item) => item.record);
-      const res = await apiRequest('/residents/import-excel', {
-        method: 'POST',
-        body: {
-          rows: payloadRows,
-          duplicateMode,
-          defaultAreaId: defaultAreaId ? Number(defaultAreaId) : null,
-          fileName,
-          sheetName: selectedSheet,
-        },
+      const totalBatches = Math.ceil(payloadRows.length / UPLOAD_BATCH_SIZE);
+      let insertedCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
+      let errorCount = 0;
+      const allErrors = [];
+      const createdAreasSet = new Set();
+
+      for (let b = 0; b < totalBatches; b++) {
+        const start = b * UPLOAD_BATCH_SIZE;
+        const slice = payloadRows.slice(start, start + UPLOAD_BATCH_SIZE);
+        const processed = Math.min(payloadRows.length, start + slice.length);
+        setImportProgress(
+          totalBatches > 1
+            ? `Đang lưu lô ${b + 1}/${totalBatches} (${processed}/${payloadRows.length} dòng)...`
+            : `Đang lưu ${payloadRows.length} dòng...`
+        );
+
+        const res = await apiRequest('/residents/import-excel', {
+          method: 'POST',
+          body: {
+            rows: slice,
+            duplicateMode,
+            defaultAreaId: defaultAreaId ? Number(defaultAreaId) : null,
+            autoCreateAreas,
+            fileName,
+            sheetName: selectedSheet,
+          },
+        });
+
+        insertedCount += Number(res?.insertedCount || 0);
+        updatedCount += Number(res?.updatedCount || 0);
+        skippedCount += Number(res?.skippedCount || 0);
+        errorCount += Number(res?.errorCount || 0);
+        if (Array.isArray(res?.errors)) allErrors.push(...res.errors);
+        if (Array.isArray(res?.createdAreas)) {
+          res.createdAreas.forEach((a) => createdAreasSet.add(a));
+        }
+      }
+
+      const createdAreas = Array.from(createdAreasSet);
+      setImportResult({
+        insertedCount,
+        updatedCount,
+        skippedCount,
+        errorCount,
+        createdAreas,
+        errors: allErrors,
+        message: `Hoàn tất nhập Excel: Thêm mới ${insertedCount}, cập nhật ${updatedCount}, bỏ qua ${skippedCount}, lỗi ${errorCount}.`,
       });
-      setImportResult(res);
 
       const idList = payloadRows.map((r) => r.id_number).filter(Boolean);
       if (idList.length > 0) {
@@ -246,6 +299,7 @@ export default function ExcelImportPage({
       setError(err?.message || 'Không thể nhập dữ liệu từ Excel.');
     } finally {
       setImporting(false);
+      setImportProgress('');
     }
   };
 
@@ -260,6 +314,7 @@ export default function ExcelImportPage({
     setPreviewPage(1);
     setError('');
     setImportResult(null);
+    setImportProgress('');
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -277,9 +332,9 @@ export default function ExcelImportPage({
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Nhập danh sách từ Excel (Biểu mẫu 15 cột chuẩn)</h1>
+          <h1 className="page-title">Nhập danh sách từ Excel (.xlsx / .xls)</h1>
           <p className="page-subtitle">
-            Tự động phân loại Công dân Việt Nam &amp; Người nước ngoài theo Quốc tịch / Số giấy tờ, chuẩn hóa ngày tháng và tính 6 mốc thời hạn cư trú.
+            Tự động dò dòng tiêu đề trong 30 dòng đầu, bỏ qua dòng rác, chuẩn hóa 18 cột thực tế và nhập hàng loạt theo lô 250 dòng.
           </p>
         </div>
 
@@ -289,7 +344,7 @@ export default function ExcelImportPage({
             className="btn btn-accent"
             onClick={() => downloadExcelTemplate(areas)}
           >
-            <Download size={16} /> Tải file Excel mẫu (15 cột)
+            <Download size={16} /> Tải file Excel mẫu
           </button>
           {workbookData ? (
             <button type="button" className="btn btn-secondary" onClick={handleResetAll}>
@@ -324,7 +379,15 @@ export default function ExcelImportPage({
               Thêm mới: <strong>{importResult.insertedCount}</strong> • Cập nhật đè:{' '}
               <strong>{importResult.updatedCount}</strong> • Bỏ qua trùng:{' '}
               <strong>{importResult.skippedCount}</strong> • Lỗi từ máy chủ:{' '}
-              <strong>{importResult.errorCount}</strong>. Dữ liệu đã được đồng bộ lên Dashboard, Biểu đồ &amp; Nhật ký thao tác.
+              <strong>{importResult.errorCount}</strong>
+              {importResult.createdAreas?.length > 0 ? (
+                <>
+                  {' '}
+                  • Đã tự tạo {importResult.createdAreas.length} địa bàn mới:{' '}
+                  <strong>{importResult.createdAreas.join(', ')}</strong>
+                </>
+              ) : null}
+              . Dữ liệu đã được đồng bộ lên Dashboard, Biểu đồ &amp; Nhật ký thao tác.
             </div>
           </div>
           {onNavigateResidents ? (
@@ -358,10 +421,10 @@ export default function ExcelImportPage({
               <div style={{ fontSize: 16, fontWeight: 700, color: '#1b5e20', marginTop: 10 }}>
                 Kéo thả file Excel (.xlsx / .xls) vào đây hoặc bấm để chọn file từ máy
               </div>
-              <div style={{ fontSize: 13, color: '#546858', marginTop: 6, maxWidth: 720, lineHeight: 1.55 }}>
-                Hỗ trợ biểu mẫu <strong>15 cột chuẩn</strong>: Họ và tên, Ngày sinh, Giới tính, Quốc tịch,
-                Số hộ chiếu/Số CCCD, Ngày đến, Thời gian dự kiến tạm trú tại CSLT, Thời hạn được phép tạm trú,
-                Số phòng, Cơ sở lưu trú, Khu vực/địa chỉ, Phường/xã, Tỉnh thành, Mục đích nhập cảnh, Ghi chú.
+              <div style={{ fontSize: 13, color: '#546858', marginTop: 6, maxWidth: 740, lineHeight: 1.55 }}>
+                Hỗ trợ trực tiếp file xuất thực tế (như <code>1. XNCCC.xlsx</code> có tiêu đề ở dòng 10, cột{' '}
+                <code>GT</code>, <code>QT</code>, <code>Ngày đi thực tế</code>, <code>Người checkout</code>,{' '}
+                <code>Số lượng trẻ em đi kèm</code>, <code>Khu vực</code>...) lẫn biểu mẫu 15 cột chuẩn.
               </div>
               <button
                 type="button"
@@ -391,14 +454,17 @@ export default function ExcelImportPage({
           <div className="card" style={{ marginBottom: 14 }}>
             <div className="card-body">
               <div className="filter-bar" style={{ border: 'none', padding: 0, marginBottom: 0 }}>
-                <div className="filter-group" style={{ minWidth: 195 }}>
-                  <label className="filter-label">Tệp đã chọn</label>
-                  <div style={{ fontWeight: 700, color: '#1b5e20', padding: '7px 0' }}>
-                    {fileName} ({currentSheet?.rows?.length || 0} dòng)
+                <div className="filter-group" style={{ minWidth: 210 }}>
+                  <label className="filter-label">Tệp &amp; Dòng tiêu đề</label>
+                  <div style={{ fontWeight: 700, color: '#1b5e20', padding: '5px 0' }}>
+                    {fileName}
+                    <div style={{ fontSize: 11.5, fontWeight: 500, color: '#546858' }}>
+                      Tiêu đề ở dòng {currentSheet?.headerRowNumber || 1} • {stats.total} dòng hợp lệ đọc được
+                    </div>
                   </div>
                 </div>
 
-                <div className="filter-group" style={{ minWidth: 200 }}>
+                <div className="filter-group" style={{ minWidth: 190 }}>
                   <label className="filter-label">Chọn Sheet nhập</label>
                   <select
                     className="select"
@@ -413,14 +479,14 @@ export default function ExcelImportPage({
                   </select>
                 </div>
 
-                <div className="filter-group" style={{ minWidth: 250 }}>
-                  <label className="filter-label">Địa bàn mặc định áp dụng cho đợt nhập</label>
+                <div className="filter-group" style={{ minWidth: 240 }}>
+                  <label className="filter-label">Địa bàn mặc định (nếu thiếu Khu vực)</label>
                   <select
                     className="select"
                     value={defaultAreaId}
                     onChange={(e) => setDefaultAreaId(e.target.value)}
                   >
-                    <option value="">-- Tự khớp theo cột Khu vực/địa chỉ --</option>
+                    <option value="">-- Tự khớp theo cột Khu vực / Địa chỉ --</option>
                     {accessibleAreas.map((a) => (
                       <option key={a.id} value={String(a.id)}>
                         {a.name} {a.code ? `(${a.code})` : ''}
@@ -429,7 +495,7 @@ export default function ExcelImportPage({
                   </select>
                 </div>
 
-                <div className="filter-group" style={{ minWidth: 240 }}>
+                <div className="filter-group" style={{ minWidth: 230 }}>
                   <label className="filter-label">Xử lý khi trùng CCCD / Hộ chiếu</label>
                   <select
                     className="select"
@@ -457,7 +523,7 @@ export default function ExcelImportPage({
                     className="btn btn-secondary"
                     onClick={() => setShowMapping((v) => !v)}
                   >
-                    <Columns size={15} /> {showMapping ? 'Ẩn ghép cột' : 'Ghép 15 cột'}
+                    <Columns size={15} /> {showMapping ? 'Ẩn ghép cột' : 'Ghép cột'}
                   </button>
                   {errorRowsList.length > 0 ? (
                     <button
@@ -465,7 +531,7 @@ export default function ExcelImportPage({
                       className="btn btn-danger"
                       onClick={() => exportErrorRowsToExcel(errorRowsList)}
                     >
-                      <Download size={15} /> Xuất {errorRowsList.length} dòng lỗi ra Excel
+                      <Download size={15} /> Xuất {errorRowsList.length} dòng lỗi
                     </button>
                   ) : null}
                   <button
@@ -476,7 +542,7 @@ export default function ExcelImportPage({
                   >
                     {importing ? (
                       <>
-                        <Loader2 size={15} className="spin" /> Đang lưu dữ liệu...
+                        <Loader2 size={15} className="spin" /> {importProgress || 'Đang lưu...'}
                       </>
                     ) : (
                       <>
@@ -487,13 +553,54 @@ export default function ExcelImportPage({
                 </div>
               </div>
 
+              <div
+                style={{
+                  marginTop: 12,
+                  paddingTop: 10,
+                  borderTop: '1px solid #e3ece3',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 13,
+                    fontWeight: 600,
+                    color: canManageAreas ? '#1b5e20' : '#647868',
+                    cursor: canManageAreas ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoCreateAreas}
+                    disabled={!canManageAreas}
+                    onChange={(e) => setAutoCreateAreas(e.target.checked)}
+                  />
+                  Tự động tạo Khu vực địa bàn mới nếu chưa có trong hệ thống
+                  {!canManageAreas ? ' (chỉ dành cho Admin / quản lý địa bàn)' : ''}
+                </label>
+
+                {stats.newAreasList.length > 0 ? (
+                  <div style={{ fontSize: 12.5, color: '#8a4b00' }}>
+                    Sẽ tự tạo <strong>{stats.newAreasList.length}</strong> địa bàn mới:{' '}
+                    <strong>{stats.newAreasList.join(', ')}</strong>
+                  </div>
+                ) : null}
+              </div>
+
               {showMapping && currentSheet ? (
                 <div className="excel-mapping-panel">
                   <div style={{ fontWeight: 700, color: '#1b5e20', marginBottom: 8, fontSize: 13 }}>
-                    Ghép cột linh hoạt theo biểu mẫu 15 cột (tự động khớp tên, chỉnh lại nếu tiêu đề file khác mẫu):
+                    Ghép cột linh hoạt (dòng tiêu đề #{currentSheet.headerRowNumber}):
                   </div>
                   <div className="excel-mapping-grid">
-                    {STANDARD_15_FIELD_DEFS.map((def) => (
+                    {MAPPABLE_FIELD_DEFS.map((def) => (
                       <div key={def.key} className="excel-mapping-item">
                         <label className="form-label" style={{ fontSize: 12 }}>
                           {def.label} {def.required ? <span style={{ color: '#c62828' }}>*</span> : null}
@@ -607,26 +714,28 @@ export default function ExcelImportPage({
                   <tr>
                     <th>Dòng</th>
                     <th>Phân loại &amp; Trạng thái</th>
-                    <th>1. Họ và tên</th>
-                    <th>2. Ngày sinh</th>
-                    <th>3. Giới tính</th>
-                    <th>4. Quốc tịch</th>
-                    <th>5. Số hộ chiếu / CCCD</th>
-                    <th>6. Ngày đến</th>
-                    <th>7. Dự kiến tạm trú CSLT</th>
-                    <th>8. Thời hạn tạm trú &amp; 6 mốc (NNN)</th>
-                    <th>9. Số phòng</th>
-                    <th>10. Cơ sở lưu trú</th>
-                    <th>11. Khu vực/địa chỉ (Địa bàn)</th>
-                    <th>12. Phường/xã &amp; 13. Tỉnh</th>
-                    <th>14. Mục đích nhập cảnh</th>
-                    <th>15. Ghi chú</th>
+                    <th>Họ và tên</th>
+                    <th>Ngày sinh</th>
+                    <th>GT</th>
+                    <th>QT</th>
+                    <th>Số hộ chiếu / CCCD</th>
+                    <th>Ngày đến</th>
+                    <th>Dự kiến CSLT</th>
+                    <th>Ngày đi thực tế</th>
+                    <th>Thời hạn tạm trú &amp; 6 mốc</th>
+                    <th>Phòng</th>
+                    <th>Cơ sở lưu trú</th>
+                    <th>Địa chỉ</th>
+                    <th>Phường/xã • Tỉnh</th>
+                    <th>Trẻ em</th>
+                    <th>Người checkout</th>
+                    <th>Khu vực</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pagedPreview.length === 0 ? (
                     <tr>
-                      <td colSpan={16} className="empty-state">
+                      <td colSpan={18} className="empty-state">
                         Không có dòng nào phù hợp với bộ lọc xem trước.
                       </td>
                     </tr>
@@ -700,6 +809,11 @@ export default function ExcelImportPage({
                             r.registration_date ? formatDate(r.registration_date) : ''
                           )}
                           <td>{r.expected_stay_duration || '—'}</td>
+                          {renderCellWithErr(
+                            item,
+                            'actual_departure_date',
+                            r.actual_departure_date ? formatDate(r.actual_departure_date) : ''
+                          )}
                           <td className={item.cellErrors?.expiry_date ? 'excel-cell-error' : ''}>
                             <div>{r.expiry_date ? formatDate(r.expiry_date) : '—'}</div>
                             {isForeigner && item.stayDuration ? (
@@ -713,23 +827,25 @@ export default function ExcelImportPage({
                           </td>
                           <td>{r.room_number || '—'}</td>
                           <td>{r.accommodation_name || '—'}</td>
-                          <td className={item.cellErrors?.area_address ? 'excel-cell-error' : ''}>
-                            <div>{item.rawAreaAddress || r.address || '—'}</div>
-                            {r.area_name ? (
-                              <div className="table-sub" style={{ color: '#1b5e20', fontWeight: 600 }}>
-                                Địa bàn: {r.area_name}
-                              </div>
-                            ) : null}
-                            {item.cellErrors?.area_address ? (
-                              <div className="excel-cell-err-text">{item.cellErrors.area_address}</div>
-                            ) : null}
-                          </td>
+                          {renderCellWithErr(item, 'address', r.address)}
                           <td>
                             <div>{r.ward || '—'}</div>
                             {r.province ? <div className="table-sub">{r.province}</div> : null}
                           </td>
-                          <td>{r.entry_purpose || '—'}</td>
-                          <td>{r.notes || '—'}</td>
+                          <td>{r.has_children ? `${r.children_count} trẻ em` : '0'}</td>
+                          <td>{r.checkout_by || '—'}</td>
+                          {renderCellWithErr(
+                            item,
+                            'area_name',
+                            <div>
+                              <strong>{r.area_name || '—'}</strong>
+                              {item.areaMatchedBy === 'will_create' ? (
+                                <div className="table-sub" style={{ color: '#8a4b00' }}>
+                                  Tạo mới
+                                </div>
+                              ) : null}
+                            </div>
+                          )}
                         </tr>
                       );
                     })

@@ -419,6 +419,18 @@ export default function ResidentDrawer({
                       <div className="detail-item-val">{resident.expected_stay_duration}</div>
                     </div>
                   ) : null}
+                  {resident.actual_departure_date || resident.checkout_by ? (
+                    <>
+                      <div>
+                        <div className="detail-item-label">Ngày đi thực tế</div>
+                        <div className="detail-item-val">{formatDate(resident.actual_departure_date)}</div>
+                      </div>
+                      <div>
+                        <div className="detail-item-label">Người checkout</div>
+                        <div className="detail-item-val">{resident.checkout_by || '—'}</div>
+                      </div>
+                    </>
+                  ) : null}
                   <div style={{ gridColumn: '1 / -1' }}>
                     <div className="detail-item-label">Lý do tạm trú / cư trú</div>
                     <div className="detail-item-val">{resident.stay_reason || '—'}</div>
@@ -574,6 +586,18 @@ export default function ResidentDrawer({
                       <div className="detail-item-label">Thời gian dự kiến tạm trú tại CSLT</div>
                       <div className="detail-item-val">{resident.expected_stay_duration}</div>
                     </div>
+                  ) : null}
+                  {resident.actual_departure_date || resident.checkout_by ? (
+                    <>
+                      <div>
+                        <div className="detail-item-label">Ngày đi thực tế</div>
+                        <div className="detail-item-val">{formatDate(resident.actual_departure_date)}</div>
+                      </div>
+                      <div>
+                        <div className="detail-item-label">Người checkout</div>
+                        <div className="detail-item-val">{resident.checkout_by || '—'}</div>
+                      </div>
+                    </>
                   ) : null}
                   <div>
                     <div className="detail-item-label">Ngày đến / Hạn tạm trú tại địa bàn</div>
