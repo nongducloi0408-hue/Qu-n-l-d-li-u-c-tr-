@@ -621,6 +621,11 @@ export default function ResidentDrawer({
                           <span style={{ color: '#1B5E20', fontWeight: 700, fontSize: 14.5 }}>
                             {resident.stay_duration_days} ngày
                           </span>
+                          {(resident.is_stay_60_plus || Number(resident.stay_duration_days) >= 60) ? (
+                            <span className="badge badge-danger" style={{ fontWeight: 700 }}>
+                              ≥ 60 ngày
+                            </span>
+                          ) : null}
                           <span>({resident.stay_duration_ymd_label})</span>
                           {resident.stay_duration_group_label ? (
                             <span className="badge badge-warning">{resident.stay_duration_group_label}</span>

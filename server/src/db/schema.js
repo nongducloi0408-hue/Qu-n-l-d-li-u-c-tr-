@@ -1,5 +1,6 @@
-import { execScript, execute, isPostgres, queryAll } from './adapter.js';
+import { execScript, execute, isPostgres, queryAll, runTransaction } from './adapter.js';
 import {
+  computeStoredStayFields,
   inferEntryDocType,
   inferForeignerCategory,
   inferVisaSymbolFromType,
@@ -27,6 +28,8 @@ async function ensureColumns() {
     { name: 'entry_purpose', def: "TEXT DEFAULT ''" },
     { name: 'actual_departure_date', def: 'TEXT DEFAULT NULL' },
     { name: 'checkout_by', def: "TEXT DEFAULT ''" },
+    { name: 'stay_days', def: 'INTEGER DEFAULT NULL' },
+    { name: 'is_stay_60_plus', def: pg ? 'BOOLEAN NOT NULL DEFAULT FALSE' : 'BOOLEAN NOT NULL DEFAULT 0' },
   ];
 
   const householdExtraCols = [
@@ -81,6 +84,8 @@ async function ensureColumns() {
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_subject_area ON residents(subject_type, area_id);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_full_name ON residents(full_name);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_status ON residents(residence_status);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_stay_days ON residents(stay_days);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_stay_60_plus ON residents(subject_type, is_stay_60_plus, stay_days);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_households_name ON households(name);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_households_lower_name ON households(lower(name));');
   await execScript('CREATE INDEX IF NOT EXISTS idx_households_status ON households(status);');
@@ -113,6 +118,37 @@ async function ensureColumns() {
         r.id,
       ]);
     }
+  }
+
+  // Tự động đồng bộ tính lại stay_days và is_stay_60_plus cho toàn bộ hồ sơ Người nước ngoài cũ khi khởi động
+  const foreignerStayRows = await queryAll(
+    `SELECT id, subject_type, registration_date, entry_date, expiry_date, residence_status, stay_days, is_stay_60_plus
+     FROM residents
+     WHERE subject_type = 'foreigner'`
+  );
+  const toSyncStay = [];
+  for (const r of foreignerStayRows) {
+    const computed = computeStoredStayFields(r);
+    const curDays = r.stay_days === null || r.stay_days === undefined ? null : Number(r.stay_days);
+    const curFlag = Boolean(r.is_stay_60_plus);
+    if (curDays !== computed.stay_days || curFlag !== computed.is_stay_60_plus) {
+      toSyncStay.push({
+        id: r.id,
+        stay_days: computed.stay_days,
+        is_stay_60_plus: pg ? computed.is_stay_60_plus : computed.is_stay_60_plus ? 1 : 0,
+      });
+    }
+  }
+  if (toSyncStay.length > 0) {
+    await runTransaction(async () => {
+      for (const item of toSyncStay) {
+        await execute('UPDATE residents SET stay_days = ?, is_stay_60_plus = ? WHERE id = ?', [
+          item.stay_days,
+          item.is_stay_60_plus,
+          item.id,
+        ]);
+      }
+    });
   }
 }
 
@@ -246,6 +282,8 @@ export async function createSchema() {
       entry_purpose TEXT DEFAULT '',
       actual_departure_date TEXT DEFAULT NULL,
       checkout_by TEXT DEFAULT '',
+      stay_days INTEGER DEFAULT NULL,
+      is_stay_60_plus ${pg ? 'BOOLEAN NOT NULL DEFAULT FALSE' : 'BOOLEAN NOT NULL DEFAULT 0'},
 
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,

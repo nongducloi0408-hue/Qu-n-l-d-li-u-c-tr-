@@ -103,6 +103,8 @@ export default function ResidentsPage({
       area_id: 'ALL',
       validity_status: 'ALL',
       stay_duration_group: 'ALL',
+      min_days: '',
+      stay_60_plus: false,
       has_children: 'ALL',
       child_nationality: '',
       sortBy: 'created_at',
@@ -267,6 +269,25 @@ export default function ResidentsPage({
           >
             Người nước ngoài
           </button>
+          <button
+            type="button"
+            className={`tab-pill ${filters.stay_60_plus ? 'active' : ''}`}
+            style={
+              filters.stay_60_plus
+                ? { background: '#c62828', color: '#fff', borderColor: '#c62828' }
+                : { borderColor: '#e5a3a3', color: '#b71c1c' }
+            }
+            onClick={() =>
+              updateFilter({
+                subject_type: 'foreigner',
+                stay_60_plus: !filters.stay_60_plus,
+                min_days: !filters.stay_60_plus ? '60' : '',
+              })
+            }
+            title="Lọc nhanh Người nước ngoài có tổng thời gian cư trú từ 60 ngày trở lên"
+          >
+            Từ 60 ngày trở lên (≥ 60 ngày)
+          </button>
         </div>
       </div>
 
@@ -352,10 +373,24 @@ export default function ResidentsPage({
               <label className="filter-label">Thời hạn cư trú (6 mốc NNN)</label>
               <select
                 className="select"
-                value={filters.stay_duration_group || 'ALL'}
-                onChange={(e) => updateFilter({ stay_duration_group: e.target.value })}
+                value={
+                  filters.stay_60_plus && (!filters.stay_duration_group || filters.stay_duration_group === 'ALL')
+                    ? 'STAY_60_PLUS'
+                    : filters.stay_duration_group || 'ALL'
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'STAY_60_PLUS') {
+                    updateFilter({ stay_duration_group: 'ALL', stay_60_plus: true, min_days: '60' });
+                  } else if (val === 'ALL') {
+                    updateFilter({ stay_duration_group: 'ALL', stay_60_plus: false, min_days: '' });
+                  } else {
+                    updateFilter({ stay_duration_group: val });
+                  }
+                }}
               >
                 <option value="ALL">Tất cả 6 mốc thời hạn</option>
+                <option value="STAY_60_PLUS">Từ 60 ngày trở lên (≥ 60 ngày)</option>
                 {FOREIGNER_STAY_GROUPS.map((g) => (
                   <option key={g.key} value={g.key}>
                     {g.label}
@@ -662,8 +697,19 @@ export default function ResidentsPage({
                           r.stay_duration_days !== null &&
                           r.stay_duration_days !== undefined ? (
                             <div>
-                              <div style={{ fontWeight: 700, color: '#1B5E20' }}>
-                                {r.stay_duration_days} ngày
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: 700, color: '#1B5E20' }}>
+                                  {r.stay_duration_days} ngày
+                                </span>
+                                {(r.is_stay_60_plus || Number(r.stay_duration_days) >= 60) ? (
+                                  <span
+                                    className="badge badge-danger"
+                                    style={{ fontSize: 10.5, fontWeight: 700 }}
+                                    title="Cư trú từ 60 ngày trở lên"
+                                  >
+                                    ≥ 60 ngày
+                                  </span>
+                                ) : null}
                               </div>
                               <div style={{ fontSize: 11, color: '#546858' }}>
                                 {r.stay_duration_ymd_short || r.stay_duration_ymd_label}

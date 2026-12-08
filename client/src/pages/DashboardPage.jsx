@@ -129,6 +129,25 @@ export default function DashboardPage({
       onClick: () => onNavigateResidents({ subject_type: 'foreigner', area_id: quickArea }),
     },
     {
+      label: 'Người nước ngoài cư trú ≥ 60 ngày',
+      value: kpis.foreignerStay60PlusCount || 0,
+      hint: `${kpis.foreignerStay60PlusPct || 0}% tổng số NNN • Bấm để xem danh sách`,
+      icon: Clock,
+      tone: 'kpi-danger',
+      onClick: () =>
+        onNavigateForeignerCategories
+          ? onNavigateForeignerCategories({
+              stay_60_plus: true,
+              area_id: quickArea || 'ALL',
+            })
+          : onNavigateResidents({
+              subject_type: 'foreigner',
+              stay_60_plus: true,
+              min_days: '60',
+              area_id: quickArea,
+            }),
+    },
+    {
       label: 'Sắp hết hạn (30 ngày)',
       value: kpis.expiringSoonCount,
       hint: 'Cư trú, Visa hoặc Hộ chiếu',

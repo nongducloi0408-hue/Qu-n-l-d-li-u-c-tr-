@@ -329,6 +329,21 @@ export function computeForeignerStayDuration(resident) {
   };
 }
 
+export function computeStoredStayFields(resident) {
+  if (!resident || resident.subject_type !== 'foreigner') {
+    return { stay_days: null, is_stay_60_plus: false };
+  }
+  const stay = computeForeignerStayDuration(resident);
+  const stayDays =
+    stay.stay_duration_days !== null && stay.stay_duration_days !== undefined
+      ? Number(stay.stay_duration_days)
+      : null;
+  return {
+    stay_days: stayDays,
+    is_stay_60_plus: stayDays !== null && stayDays >= 60,
+  };
+}
+
 export const FOREIGNER_CATEGORIES = [
   {
     code: 'Diện 1',
@@ -724,6 +739,13 @@ export function enrichResident(row) {
   };
   const validity = computeValidity(enrichedRow);
   const stayDuration = computeForeignerStayDuration(enrichedRow);
+  const computedDays =
+    stayDuration.stay_duration_days !== null && stayDuration.stay_duration_days !== undefined
+      ? Number(stayDuration.stay_duration_days)
+      : row.stay_days !== null && row.stay_days !== undefined
+      ? Number(row.stay_days)
+      : null;
+  const isStay60Plus = isForeigner && computedDays !== null && computedDays >= 60;
   const children = parseChildrenJson(row.children_json);
   return {
     ...enrichedRow,
@@ -733,6 +755,8 @@ export function enrichResident(row) {
     children,
     ...validity,
     ...stayDuration,
+    stay_days: isForeigner ? computedDays : null,
+    is_stay_60_plus: isStay60Plus,
     age: calculateAge(row.dob),
   };
 }

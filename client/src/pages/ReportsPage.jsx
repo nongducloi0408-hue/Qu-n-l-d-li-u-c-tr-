@@ -109,6 +109,14 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
       exportFilename: `danh-sach-nnn-${grp.key}.csv`,
     });
 
+  const openStay60PlusDrilldown = ({ titleSuffix = 'từ 60 ngày trở lên (≥ 60 ngày)', extraQuery = {} } = {}) =>
+    openDrilldown({
+      title: `Danh sách Người nước ngoài — ${titleSuffix}`,
+      subtitle: titleSuffix,
+      queryParams: { stay_60_plus: 'true', min_days: 60, ...extraQuery },
+      exportFilename: 'danh-sach-nnn-tu-60-ngay.csv',
+    });
+
   const openVisaSymbolDrilldown = (sym) =>
     openDrilldown({
       title: `Danh sách Người nước ngoài — Ký hiệu ${sym.code === 'CHUA_GAN' ? 'Chưa gắn' : sym.code}`,
@@ -607,6 +615,248 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
 
           <div className="card">
             <div className="card-header">
+              <div>
+                <h2 className="card-title">
+                  Phân tích chuyên biệt Người nước ngoài cư trú từ 60 ngày trở lên (≥ 60 ngày)
+                </h2>
+                <div style={{ fontSize: 12.5, color: '#546858', marginTop: 2 }}>
+                  Tổng số: <strong style={{ color: '#c62828' }}>{data.stay60PlusAnalysis?.totalCount || 0}</strong> người nước ngoài (
+                  <strong>{data.stay60PlusAnalysis?.percentage || 0}%</strong> trên tổng{' '}
+                  <strong>{data.stay60PlusAnalysis?.totalForeigners || 0}</strong> NNN đang cư trú)
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} className="no-print">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => openStay60PlusDrilldown()}
+                >
+                  <Eye size={14} /> Xem danh sách (≥ 60 ngày)
+                </button>
+                {hasPerm(user, 'export') ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => handleExportSummary('stay_60_plus', 'phan-tich-nnn-tu-60-ngay.csv')}
+                    disabled={exporting}
+                  >
+                    <Download size={14} /> Xuất CSV nhóm ≥ 60 ngày
+                  </button>
+                ) : null}
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => window.print()}>
+                  <Printer size={14} /> In báo cáo
+                </button>
+              </div>
+            </div>
+            <div className="card-body">
+              <div className="charts-grid" style={{ marginBottom: 0 }}>
+                <div className="chart-col-6">
+                  <div style={{ fontWeight: 700, color: '#1B5E20', marginBottom: 8, fontSize: 13.5 }}>
+                    Theo Khu vực địa bàn
+                  </div>
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Khu vực địa bàn</th>
+                          <th>Số NNN</th>
+                          <th>Tỷ lệ</th>
+                          <th>Còn hạn</th>
+                          <th>Sắp hết</th>
+                          <th>Quá hạn</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(data.stay60PlusAnalysis?.byArea || []).length === 0 ? (
+                          <tr>
+                            <td colSpan={6} style={{ textAlign: 'center', color: '#647868', padding: 14 }}>
+                              Không có dữ liệu ≥ 60 ngày.
+                            </td>
+                          </tr>
+                        ) : (
+                          data.stay60PlusAnalysis.byArea.map((row) => (
+                            <tr
+                              key={row.area_id || row.area}
+                              className="clickable-row"
+                              onClick={() =>
+                                openStay60PlusDrilldown({
+                                  titleSuffix: `≥ 60 ngày tại ${row.area}`,
+                                  extraQuery: { area_id: row.area_id },
+                                })
+                              }
+                            >
+                              <td style={{ fontWeight: 600 }}>{row.area}</td>
+                              <td style={{ fontWeight: 700, color: '#c62828' }}>{row.count}</td>
+                              <td>{row.percentage}%</td>
+                              <td><span className="badge badge-valid">{row.valid}</span></td>
+                              <td><span className={row.expiring > 0 ? 'badge badge-warning' : 'badge badge-neutral'}>{row.expiring}</span></td>
+                              <td><span className={row.expired > 0 ? 'badge badge-danger' : 'badge badge-neutral'}>{row.expired}</span></td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="chart-col-6">
+                  <div style={{ fontWeight: 700, color: '#1B5E20', marginBottom: 8, fontSize: 13.5 }}>
+                    Theo Quốc tịch
+                  </div>
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Quốc tịch</th>
+                          <th>Số NNN</th>
+                          <th>Tỷ lệ</th>
+                          <th>Còn hạn</th>
+                          <th>Sắp hết</th>
+                          <th>Quá hạn</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(data.stay60PlusAnalysis?.byNationality || []).length === 0 ? (
+                          <tr>
+                            <td colSpan={6} style={{ textAlign: 'center', color: '#647868', padding: 14 }}>
+                              Không có dữ liệu ≥ 60 ngày.
+                            </td>
+                          </tr>
+                        ) : (
+                          data.stay60PlusAnalysis.byNationality.map((row) => (
+                            <tr
+                              key={row.nationality}
+                              className="clickable-row"
+                              onClick={() =>
+                                openStay60PlusDrilldown({
+                                  titleSuffix: `≥ 60 ngày — Quốc tịch ${row.nationality}`,
+                                  extraQuery: { search: row.nationality },
+                                })
+                              }
+                            >
+                              <td style={{ fontWeight: 600 }}>{row.nationality}</td>
+                              <td style={{ fontWeight: 700, color: '#c62828' }}>{row.count}</td>
+                              <td>{row.percentage}%</td>
+                              <td><span className="badge badge-valid">{row.valid}</span></td>
+                              <td><span className={row.expiring > 0 ? 'badge badge-warning' : 'badge badge-neutral'}>{row.expiring}</span></td>
+                              <td><span className={row.expired > 0 ? 'badge badge-danger' : 'badge badge-neutral'}>{row.expired}</span></td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="chart-col-6">
+                  <div style={{ fontWeight: 700, color: '#1B5E20', marginBottom: 8, fontSize: 13.5 }}>
+                    Theo Ký hiệu thị thực
+                  </div>
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Ký hiệu</th>
+                          <th>Mô tả</th>
+                          <th>Số NNN</th>
+                          <th>Tỷ lệ</th>
+                          <th>Quá/Sắp hết</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(data.stay60PlusAnalysis?.byVisaSymbol || []).length === 0 ? (
+                          <tr>
+                            <td colSpan={5} style={{ textAlign: 'center', color: '#647868', padding: 14 }}>
+                              Không có dữ liệu ≥ 60 ngày.
+                            </td>
+                          </tr>
+                        ) : (
+                          data.stay60PlusAnalysis.byVisaSymbol.map((row) => (
+                            <tr
+                              key={row.code}
+                              className="clickable-row"
+                              onClick={() =>
+                                openStay60PlusDrilldown({
+                                  titleSuffix: `≥ 60 ngày — Ký hiệu ${row.code === 'CHUA_GAN' ? 'Chưa gắn' : row.code}`,
+                                  extraQuery: { visa_symbol: row.code },
+                                })
+                              }
+                            >
+                              <td>
+                                <span className="badge badge-foreigner">
+                                  {row.code === 'CHUA_GAN' ? 'Chưa gắn' : row.code}
+                                </span>
+                              </td>
+                              <td style={{ fontSize: 12 }}>{row.description}</td>
+                              <td style={{ fontWeight: 700, color: '#c62828' }}>{row.count}</td>
+                              <td>{row.percentage}%</td>
+                              <td>
+                                <span className={row.expired + row.expiring > 0 ? 'badge badge-warning' : 'badge badge-neutral'}>
+                                  {row.expired + row.expiring}
+                                </span>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="chart-col-6">
+                  <div style={{ fontWeight: 700, color: '#1B5E20', marginBottom: 8, fontSize: 13.5 }}>
+                    Theo Cơ sở lưu trú
+                  </div>
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Cơ sở lưu trú</th>
+                          <th>Địa bàn</th>
+                          <th>Số NNN</th>
+                          <th>Tỷ lệ</th>
+                          <th>Còn hạn</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(data.stay60PlusAnalysis?.byAccommodation || []).length === 0 ? (
+                          <tr>
+                            <td colSpan={5} style={{ textAlign: 'center', color: '#647868', padding: 14 }}>
+                              Không có dữ liệu ≥ 60 ngày.
+                            </td>
+                          </tr>
+                        ) : (
+                          data.stay60PlusAnalysis.byAccommodation.map((row, idx) => (
+                            <tr
+                              key={`${row.accommodation_name}-${idx}`}
+                              className="clickable-row"
+                              onClick={() =>
+                                openStay60PlusDrilldown({
+                                  titleSuffix: `≥ 60 ngày tại ${row.accommodation_name}`,
+                                  extraQuery: row.household_id
+                                    ? { household_id: row.household_id }
+                                    : { search: row.accommodation_name },
+                                })
+                              }
+                            >
+                              <td style={{ fontWeight: 600 }}>{row.accommodation_name}</td>
+                              <td style={{ fontSize: 12 }}>{row.area}</td>
+                              <td style={{ fontWeight: 700, color: '#c62828' }}>{row.count}</td>
+                              <td>{row.percentage}%</td>
+                              <td><span className="badge badge-valid">{row.valid}</span></td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-header">
               <h2 className="card-title">
                 3e. Thống kê Người nước ngoài theo Ký hiệu thị thực (bấm ký hiệu để xem danh sách)
               </h2>
@@ -974,8 +1224,15 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
                         {r.expiry_date ? formatDate(r.expiry_date) : 'Hiện tại'}
                       </td>
                       <td>
-                        <div style={{ fontWeight: 700, color: '#1B5E20' }}>
-                          {r.stay_duration_days} ngày
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                          <span style={{ fontWeight: 700, color: '#1B5E20' }}>
+                            {r.stay_duration_days} ngày
+                          </span>
+                          {(r.is_stay_60_plus || Number(r.stay_duration_days) >= 60) ? (
+                            <span className="badge badge-danger" style={{ fontSize: 10.5, fontWeight: 700 }}>
+                              ≥ 60 ngày
+                            </span>
+                          ) : null}
                         </div>
                         <div style={{ fontSize: 11, color: '#546858' }}>{r.stay_duration_ymd_label}</div>
                       </td>

@@ -69,6 +69,12 @@ router.get(
       vnTemporaryCount: vnResidents.filter((r) => r.residence_type === 'Tạm trú').length,
       vnStayCount: vnResidents.filter((r) => r.residence_type === 'Lưu trú').length,
       foreignerCount: foreignResidents.length,
+      foreignerStay60PlusCount: foreignResidents.filter((r) => Boolean(r.is_stay_60_plus)).length,
+      foreignerStay60PlusPct: foreignResidents.length
+        ? Math.round(
+            (foreignResidents.filter((r) => Boolean(r.is_stay_60_plus)).length / foreignResidents.length) * 1000
+          ) / 10
+        : 0,
       expiringSoonCount: activeResidents.filter((r) => r.validity_status === 'expiring').length,
       expiredCount: activeResidents.filter((r) => r.validity_status === 'expired').length,
       departedCount,

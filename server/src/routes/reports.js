@@ -185,6 +185,96 @@ async function buildReportData(user, query) {
     });
   }
 
+  // 4b-plus. Phân tích chuyên biệt nhóm Người nước ngoài cư trú từ 60 ngày trở lên (>= 60 ngày)
+  const activeForeigners60Plus = activeForeigners.filter((x) => Boolean(x.is_stay_60_plus));
+  const calcPct60 = (cnt) =>
+    activeForeigners60Plus.length ? Math.round((cnt / activeForeigners60Plus.length) * 1000) / 10 : 0;
+  const countStatuses = (list) => ({
+    count: list.length,
+    percentage: calcPct60(list.length),
+    valid: list.filter((x) => x.validity_status === 'valid' || x.validity_status === 'no_expiry').length,
+    expiring: list.filter((x) => x.validity_status === 'expiring').length,
+    expired: list.filter((x) => x.validity_status === 'expired').length,
+  });
+
+  const stay60ByArea = visibleAreas
+    .map((areaObj) => {
+      const list = activeForeigners60Plus.filter((x) => Number(x.area_id) === Number(areaObj.id));
+      return {
+        area_id: areaObj.id,
+        area: areaObj.name,
+        ...countStatuses(list),
+      };
+    })
+    .filter((row) => row.count > 0)
+    .sort((a, b) => b.count - a.count);
+
+  const stay60NatMap = new Map();
+  for (const r of activeForeigners60Plus) {
+    const nat = r.nationality || 'Chưa rõ';
+    if (!stay60NatMap.has(nat)) stay60NatMap.set(nat, []);
+    stay60NatMap.get(nat).push(r);
+  }
+  const stay60ByNationality = Array.from(stay60NatMap.entries())
+    .map(([nationality, list]) => ({
+      nationality,
+      ...countStatuses(list),
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  const visaDescMap = new Map(VISA_SYMBOLS.map((v) => [v.code, v.description]));
+  const stay60VisaMap = new Map();
+  for (const r of activeForeigners60Plus) {
+    const code = r.visa_symbol || 'CHUA_GAN';
+    if (!stay60VisaMap.has(code)) stay60VisaMap.set(code, []);
+    stay60VisaMap.get(code).push(r);
+  }
+  const stay60ByVisaSymbol = Array.from(stay60VisaMap.entries())
+    .map(([code, list]) => ({
+      code,
+      description: code === 'CHUA_GAN' ? 'Chưa gắn ký hiệu thị thực' : visaDescMap.get(code) || code,
+      ...countStatuses(list),
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  const stay60AccomMap = new Map();
+  for (const r of activeForeigners60Plus) {
+    const accomName =
+      String(r.accommodation_name || r.sponsor_name || '').trim() ||
+      (r.household_id ? `Cơ sở #${r.household_id}` : r.address || 'Chưa gắn cơ sở lưu trú');
+    const areaName = r.area || 'Chưa rõ';
+    const key = `${accomName.toLowerCase()}||${areaName.toLowerCase()}`;
+    if (!stay60AccomMap.has(key)) {
+      stay60AccomMap.set(key, {
+        accommodation_name: accomName,
+        household_id: r.household_id || null,
+        area: areaName,
+        list: [],
+      });
+    }
+    stay60AccomMap.get(key).list.push(r);
+  }
+  const stay60ByAccommodation = Array.from(stay60AccomMap.values())
+    .map((entry) => ({
+      accommodation_name: entry.accommodation_name,
+      household_id: entry.household_id,
+      area: entry.area,
+      ...countStatuses(entry.list),
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  const stay60PlusAnalysis = {
+    totalCount: activeForeigners60Plus.length,
+    totalForeigners: activeForeigners.length,
+    percentage: activeForeigners.length
+      ? Math.round((activeForeigners60Plus.length / activeForeigners.length) * 1000) / 10
+      : 0,
+    byArea: stay60ByArea,
+    byNationality: stay60ByNationality,
+    byVisaSymbol: stay60ByVisaSymbol,
+    byAccommodation: stay60ByAccommodation,
+  };
+
   // 4d. Thống kê theo Loại & Thời hạn Thẻ tạm trú / Thị thực / Miễn thị thực
   const byEntryDocType = [...ENTRY_DOC_TYPES, 'Chưa phân loại'].map((docType) => {
     const list = activeForeigners.filter((x) =>
@@ -331,6 +421,8 @@ async function buildReportData(user, query) {
       totalActiveResidents: activeResidents.length,
       totalVietnamese: activeResidents.filter((r) => r.subject_type === 'vietnamese').length,
       totalForeigners: activeResidents.filter((r) => r.subject_type === 'foreigner').length,
+      totalForeignersStay60Plus: stay60PlusAnalysis.totalCount,
+      foreignersStay60PlusPct: stay60PlusAnalysis.percentage,
       totalDeparted: residents.length - activeResidents.length,
       totalAlerts: activeResidents.filter(
         (r) => r.validity_status === 'expiring' || r.validity_status === 'expired'
@@ -342,6 +434,7 @@ async function buildReportData(user, query) {
     byTypeAndValidity,
     byForeignerCategory,
     byForeignerStayDuration,
+    stay60PlusAnalysis,
     byVisaSymbol,
     byEntryDocType,
     byNationality,
@@ -366,6 +459,67 @@ router.get(
   asyncHandler(async (req, res) => {
     const data = await buildReportData(req.user, req.query);
     const exportType = req.query.type || 'area';
+
+    if (exportType === 'stay_60_plus') {
+      const flatRows = [];
+      for (const a of data.stay60PlusAnalysis?.byArea || []) {
+        flatRows.push({
+          group: 'Theo Khu vực địa bàn',
+          name: a.area,
+          detail: 'Địa bàn quản lý',
+          ...a,
+        });
+      }
+      for (const n of data.stay60PlusAnalysis?.byNationality || []) {
+        flatRows.push({
+          group: 'Theo Quốc tịch',
+          name: n.nationality,
+          detail: 'Quốc tịch',
+          ...n,
+        });
+      }
+      for (const v of data.stay60PlusAnalysis?.byVisaSymbol || []) {
+        flatRows.push({
+          group: 'Theo Ký hiệu thị thực',
+          name: v.code === 'CHUA_GAN' ? 'Chưa gắn ký hiệu' : v.code,
+          detail: v.description || '',
+          ...v,
+        });
+      }
+      for (const h of data.stay60PlusAnalysis?.byAccommodation || []) {
+        flatRows.push({
+          group: 'Theo Cơ sở lưu trú',
+          name: h.accommodation_name,
+          detail: h.area || '',
+          ...h,
+        });
+      }
+
+      const csv = buildCsv(
+        [
+          { key: 'group', label: 'Nhóm phân tích (>= 60 ngày)' },
+          { key: 'name', label: 'Tên mục / Đối tượng' },
+          { key: 'detail', label: 'Địa bàn / Mô tả' },
+          { key: 'count', label: 'Số NNN cư trú >= 60 ngày' },
+          { key: 'percentage', label: 'Tỷ lệ (%)', accessor: (r) => `${r.percentage}%` },
+          { key: 'valid', label: 'Còn hạn' },
+          { key: 'expiring', label: 'Sắp hết hạn (30 ngày)' },
+          { key: 'expired', label: 'Đã quá hạn' },
+        ],
+        flatRows
+      );
+
+      await logAudit({
+        user: req.user,
+        action: 'EXPORT',
+        entityType: 'report',
+        entityLabel: 'Xuất CSV Phân tích Người nước ngoài cư trú >= 60 ngày',
+      });
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="phan-tich-nnn-tu-60-ngay.csv"');
+      return res.send(csv);
+    }
 
     if (exportType === 'stay_duration') {
       const csv = buildCsv(

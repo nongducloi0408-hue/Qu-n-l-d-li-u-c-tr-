@@ -31,6 +31,8 @@ const DEFAULT_RESIDENT_FILTERS = {
   area_id: 'ALL',
   validity_status: 'ALL',
   stay_duration_group: 'ALL',
+  min_days: '',
+  stay_60_plus: false,
   has_children: 'ALL',
   child_nationality: '',
   sortBy: 'created_at',
@@ -46,6 +48,12 @@ export default function App() {
 
   const [residentFilters, setResidentFilters] = useState(DEFAULT_RESIDENT_FILTERS);
   const [foreignerCatFilter, setForeignerCatFilter] = useState('ALL');
+  const [foreignerNavFilter, setForeignerNavFilter] = useState({
+    category: 'ALL',
+    stay_60_plus: false,
+    area_id: 'ALL',
+    seq: 0,
+  });
   const [excelImportSubject, setExcelImportSubject] = useState('');
   const [quickArea, setQuickArea] = useState('ALL');
   const [syncVersion, setSyncVersion] = useState(0);
@@ -124,8 +132,26 @@ export default function App() {
     setActiveTab('residents');
   };
 
-  const handleNavigateForeignerCategories = (categoryCode = 'ALL') => {
-    setForeignerCatFilter(categoryCode);
+  const handleNavigateForeignerCategories = (target = 'ALL') => {
+    if (target && typeof target === 'object') {
+      const nextCat = target.category || 'ALL';
+      setForeignerCatFilter(nextCat);
+      setForeignerNavFilter((prev) => ({
+        category: nextCat,
+        stay_60_plus: Boolean(target.stay_60_plus),
+        area_id: target.area_id || 'ALL',
+        seq: prev.seq + 1,
+      }));
+    } else {
+      const nextCat = target || 'ALL';
+      setForeignerCatFilter(nextCat);
+      setForeignerNavFilter((prev) => ({
+        category: nextCat,
+        stay_60_plus: false,
+        area_id: 'ALL',
+        seq: prev.seq + 1,
+      }));
+    }
     setActiveTab('foreigner_categories');
   };
 
@@ -248,6 +274,7 @@ export default function App() {
               areas={areas}
               syncVersion={syncVersion}
               initialCategory={foreignerCatFilter}
+              initialFilter={foreignerNavFilter}
               onOpenResident={(id) => setOpenResidentId(id)}
               onMutated={triggerSync}
               onOpenExcelImport={() => handleOpenExcelImport('foreigner')}

@@ -9,6 +9,7 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { extractForeignerDocsWithGemini } from '../utils/ocr.js';
 import {
   buildCsv,
+  computeStoredStayFields,
   enrichResident,
   formatDateVi,
   getNowTimestamp,
@@ -19,6 +20,8 @@ import {
   normalizeResidentChildrenPayload,
   normalizeVisaSymbol,
 } from '../utils/status.js';
+
+const toDbBool = (val) => (isPostgres() ? Boolean(val) : val ? 1 : 0);
 
 const router = express.Router();
 
@@ -112,6 +115,8 @@ async function queryFilteredResidents(user, query) {
     area_id = '',
     validity_status = '',
     stay_duration_group = '',
+    min_days = '',
+    stay_60_plus = '',
     exclude_departed = '',
     household_id = '',
     has_children = 'ALL',
@@ -152,6 +157,27 @@ async function queryFilteredResidents(user, query) {
     conditions.push('r.household_id = ?');
     params.push(Number(household_id));
   }
+  const wantsStay60Plus =
+    stay_60_plus === 'true' ||
+    stay_60_plus === '1' ||
+    stay_duration_group === 'STAY_60_PLUS';
+  const parsedMinDays = Number(min_days);
+  const effectiveMinDays = wantsStay60Plus
+    ? Math.max(60, Number.isFinite(parsedMinDays) && parsedMinDays > 0 ? Math.floor(parsedMinDays) : 60)
+    : Number.isFinite(parsedMinDays) && parsedMinDays > 0
+    ? Math.floor(parsedMinDays)
+    : null;
+
+  if (wantsStay60Plus) {
+    conditions.push("r.subject_type = 'foreigner'");
+    conditions.push(
+      isPostgres()
+        ? '(r.is_stay_60_plus = TRUE OR COALESCE(r.stay_days, 0) >= 60)'
+        : '(r.is_stay_60_plus = 1 OR COALESCE(r.stay_days, 0) >= 60)'
+    );
+  } else if (effectiveMinDays !== null) {
+    conditions.push("r.subject_type = 'foreigner'");
+  }
   if (has_children === '1' || has_children === 'true') {
     conditions.push('r.has_children = 1');
   } else if (has_children === '0' || has_children === 'false') {
@@ -188,9 +214,19 @@ async function queryFilteredResidents(user, query) {
     items = items.filter((r) => r.residence_status !== 'Đã chuyển đi');
   }
 
-  if (stay_duration_group && stay_duration_group !== 'ALL') {
+  if (stay_duration_group && stay_duration_group !== 'ALL' && stay_duration_group !== 'STAY_60_PLUS') {
     items = items.filter(
       (r) => r.subject_type === 'foreigner' && r.stay_duration_group === stay_duration_group
+    );
+  }
+
+  if (effectiveMinDays !== null) {
+    items = items.filter(
+      (r) =>
+        r.subject_type === 'foreigner' &&
+        r.stay_duration_days !== null &&
+        r.stay_duration_days !== undefined &&
+        Number(r.stay_duration_days) >= effectiveMinDays
     );
   }
 
@@ -338,6 +374,16 @@ router.get(
           key: 'stay_duration_group_label',
           label: 'Mốc thời hạn cư trú (6 nhóm)',
           accessor: (r) => (r.subject_type === 'foreigner' ? r.stay_duration_group_label || '' : ''),
+        },
+        {
+          key: 'is_stay_60_plus',
+          label: 'Từ 60 ngày trở lên',
+          accessor: (r) =>
+            r.subject_type === 'foreigner'
+              ? r.is_stay_60_plus
+                ? 'Từ 60 ngày trở lên (>= 60 ngày)'
+                : 'Dưới 60 ngày'
+              : '',
         },
         { key: 'validity_label', label: 'Tình trạng hạn' },
         {
@@ -851,6 +897,14 @@ router.post(
           : '';
       const cleanStayReason = String(raw.stay_reason || cleanEntryPurpose || '').trim();
 
+      const stayComputed = computeStoredStayFields({
+        subject_type: subjectType,
+        registration_date: cleanRegDate,
+        entry_date: cleanEntryDate,
+        expiry_date: cleanExpiry,
+        residence_status: finalResStatus,
+      });
+
       const prepared = {
         rowNum,
         subjectType,
@@ -910,6 +964,8 @@ router.post(
         entry_purpose: cleanEntryPurpose,
         actual_departure_date: cleanActualDeparture,
         checkout_by: cleanCheckoutBy,
+        stay_days: stayComputed.stay_days,
+        is_stay_60_plus: stayComputed.is_stay_60_plus,
       };
 
       const existing = existingByIdNum.get(idNumber);
@@ -1046,7 +1102,7 @@ router.post(
         if (pg) {
           for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
             const batch = toInsert.slice(i, i + BATCH_SIZE);
-            const rowTuple = `(${new Array(53).fill('?').join(', ')})`;
+            const rowTuple = `(${new Array(55).fill('?').join(', ')})`;
             const valuesSql = batch.map(() => rowTuple).join(', ');
             const params = [];
             for (const p of batch) {
@@ -1100,6 +1156,8 @@ router.post(
                 p.entry_purpose,
                 p.actual_departure_date,
                 p.checkout_by,
+                p.stay_days,
+                toDbBool(p.is_stay_60_plus),
                 req.user.id,
                 req.user.id,
                 now,
@@ -1117,7 +1175,7 @@ router.post(
                 job_position, workplace, workplace_address, work_permit_status, foreigner_category,
                 has_children, children_count, children_json,
                 room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
-                actual_departure_date, checkout_by,
+                actual_departure_date, checkout_by, stay_days, is_stay_60_plus,
                 created_by, updated_by, created_at, updated_at
               ) VALUES ${valuesSql} RETURNING id`,
               params
@@ -1165,9 +1223,9 @@ router.post(
                 job_position, workplace, workplace_address, work_permit_status, foreigner_category,
                 has_children, children_count, children_json,
                 room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
-                actual_departure_date, checkout_by,
+                actual_departure_date, checkout_by, stay_days, is_stay_60_plus,
                 created_by, updated_by, created_at, updated_at
-              ) VALUES (${new Array(53).fill('?').join(', ')})`,
+              ) VALUES (${new Array(55).fill('?').join(', ')})`,
               [
                 p.subjectType,
                 p.household_id,
@@ -1218,6 +1276,8 @@ router.post(
                 p.entry_purpose,
                 p.actual_departure_date,
                 p.checkout_by,
+                p.stay_days,
+                toDbBool(p.is_stay_60_plus),
                 req.user.id,
                 req.user.id,
                 now,
@@ -1259,7 +1319,7 @@ router.post(
                declaration_status = ?, job_position = ?, workplace = ?, workplace_address = ?, work_permit_status = ?,
                foreigner_category = ?, has_children = ?, children_count = ?, children_json = ?,
                room_number = ?, expected_stay_duration = ?, accommodation_name = ?, ward = ?, province = ?, entry_purpose = ?,
-               actual_departure_date = ?, checkout_by = ?,
+               actual_departure_date = ?, checkout_by = ?, stay_days = ?, is_stay_60_plus = ?,
                updated_by = ?, updated_at = ?
            WHERE id = ?`,
           [
@@ -1311,6 +1371,8 @@ router.post(
             p.entry_purpose,
             p.actual_departure_date,
             p.checkout_by,
+            p.stay_days,
+            toDbBool(p.is_stay_60_plus),
             req.user.id,
             now,
             existing.id,
@@ -1467,10 +1529,19 @@ router.post(
             ? updates.declaration_status
             : row.declaration_status;
 
+        const bulkStayComputed = computeStoredStayFields({
+          subject_type: row.subject_type,
+          registration_date: row.registration_date,
+          entry_date: row.entry_date,
+          expiry_date: nextExpiry,
+          residence_status: nextResStatus,
+        });
+
         await execute(
           `UPDATE residents
            SET area_id = ?, household_id = ?, residence_type = ?, residence_status = ?, expiry_date = ?,
                foreigner_category = ?, work_permit_status = ?, declaration_status = ?,
+               stay_days = ?, is_stay_60_plus = ?,
                updated_by = ?, updated_at = ?
            WHERE id = ?`,
           [
@@ -1482,6 +1553,8 @@ router.post(
             nextCat,
             nextWp,
             nextDecl,
+            bulkStayComputed.stay_days,
+            toDbBool(bulkStayComputed.is_stay_60_plus),
             req.user.id,
             now,
             row.id,
@@ -1769,6 +1842,13 @@ router.post(
       return res.status(400).json({ message: childNorm.message });
     }
     const now = getNowTimestamp();
+    const createStayComputed = computeStoredStayFields({
+      subject_type: subjectType,
+      registration_date: cleanRegDate,
+      entry_date: subjectType === 'foreigner' ? cleanEntryDate : null,
+      expiry_date: cleanExpiry,
+      residence_status,
+    });
 
     const createdId = await runTransaction(async () => {
       const result = await execute(
@@ -1781,9 +1861,9 @@ router.post(
           job_position, workplace, workplace_address, work_permit_status, foreigner_category,
           has_children, children_count, children_json,
           room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
-          actual_departure_date, checkout_by,
+          actual_departure_date, checkout_by, stay_days, is_stay_60_plus,
           created_by, updated_by, created_at, updated_at
-        ) VALUES (${new Array(53).fill('?').join(', ')})`,
+        ) VALUES (${new Array(55).fill('?').join(', ')})`,
         [
           subjectType,
           finalHouseholdId,
@@ -1834,6 +1914,8 @@ router.post(
           String(entry_purpose || '').trim(),
           actual_departure_date ? normalizeDateToIso(actual_departure_date) : null,
           String(checkout_by || '').trim(),
+          createStayComputed.stay_days,
+          toDbBool(createStayComputed.is_stay_60_plus),
           req.user.id,
           req.user.id,
           now,
@@ -2055,6 +2137,14 @@ router.put(
       nextChildrenJson = childNorm.childrenJson;
     }
     const now = getNowTimestamp();
+    const nextResidenceStatusVal = body.residence_status ?? existing.residence_status;
+    const editStayComputed = computeStoredStayFields({
+      subject_type: subjectType,
+      registration_date: nextRegDate,
+      entry_date: nextEntryDate,
+      expiry_date: nextExpiry,
+      residence_status: nextResidenceStatusVal,
+    });
 
     await runTransaction(async () => {
       await execute(
@@ -2068,7 +2158,7 @@ router.put(
           job_position = ?, workplace = ?, workplace_address = ?, work_permit_status = ?, foreigner_category = ?,
           has_children = ?, children_count = ?, children_json = ?,
           room_number = ?, expected_stay_duration = ?, accommodation_name = ?, ward = ?, province = ?, entry_purpose = ?,
-          actual_departure_date = ?, checkout_by = ?,
+          actual_departure_date = ?, checkout_by = ?, stay_days = ?, is_stay_60_plus = ?,
           updated_by = ?, updated_at = ?
          WHERE id = ?`,
         [
@@ -2083,7 +2173,7 @@ router.put(
           areaObj.id,
           String(body.address ?? existing.address).trim(),
           nextResidenceType,
-          body.residence_status ?? existing.residence_status,
+          nextResidenceStatusVal,
           nextRegDate,
           nextExpiry,
           String(body.notes ?? existing.notes).trim(),
@@ -2127,6 +2217,8 @@ router.put(
             ? normalizeDateToIso(body.actual_departure_date)
             : null,
           String(body.checkout_by ?? existing.checkout_by ?? '').trim(),
+          editStayComputed.stay_days,
+          toDbBool(editStayComputed.is_stay_60_plus),
           req.user.id,
           now,
           existing.id,
@@ -2221,13 +2313,31 @@ router.post(
     if (cleanPassExp) parts.push(`Hạn Hộ chiếu → ${formatDateVi(cleanPassExp)}`);
     const autoDesc = `Gia hạn ${parts.join(', ')}`;
 
+    const renewStayComputed = computeStoredStayFields({
+      subject_type: existing.subject_type,
+      registration_date: existing.registration_date,
+      entry_date: existing.entry_date,
+      expiry_date: nextExpiry,
+      residence_status: 'Đang cư trú',
+    });
+
     await runTransaction(async () => {
       await execute(
         `UPDATE residents
          SET expiry_date = ?, visa_expiry_date = ?, passport_expiry_date = ?,
+             stay_days = ?, is_stay_60_plus = ?,
              residence_status = 'Đang cư trú', updated_by = ?, updated_at = ?
          WHERE id = ?`,
-        [nextExpiry, nextVisaExpiry, nextPassportExpiry, req.user.id, now, existing.id]
+        [
+          nextExpiry,
+          nextVisaExpiry,
+          nextPassportExpiry,
+          renewStayComputed.stay_days,
+          toDbBool(renewStayComputed.is_stay_60_plus),
+          req.user.id,
+          now,
+          existing.id,
+        ]
       );
 
       await execute(
