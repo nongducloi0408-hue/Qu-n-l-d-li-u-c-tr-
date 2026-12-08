@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Briefcase, Download, Edit3, Globe, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Briefcase, Download, Edit3, FileSpreadsheet, Globe, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { apiRequest, downloadCsv } from '../api/client.js';
+import { downloadExcelTemplate } from '../utils/excelImport.js';
 import Modal from '../components/Modal.jsx';
 import DateInput from '../components/DateInput.jsx';
 import {
@@ -27,6 +28,7 @@ export default function ForeignerCategoriesPage({
   initialCategory = 'ALL',
   onOpenResident,
   onAddForeigner,
+  onOpenExcelImport,
   onMutated,
 }) {
   const [filters, setFilters] = useState({
@@ -190,6 +192,22 @@ export default function ForeignerCategoriesPage({
         </div>
 
         <div className="header-actions">
+          {hasPerm(user, 'create') ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => downloadExcelTemplate(areas)}
+              >
+                <Download size={16} /> Tải file Excel mẫu
+              </button>
+              {onOpenExcelImport ? (
+                <button type="button" className="btn btn-secondary" onClick={onOpenExcelImport}>
+                  <FileSpreadsheet size={16} /> Nhập từ Excel
+                </button>
+              ) : null}
+            </>
+          ) : null}
           {hasPerm(user, 'export') ? (
             <button type="button" className="btn btn-secondary" onClick={handleExport} disabled={exporting}>
               <Download size={16} /> {exporting ? 'Đang xuất...' : 'Xuất CSV'}

@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises';
 import { config } from '../config.js';
 import { ENTRY_DOC_TYPES, normalizeDateToIso, normalizeVisaSymbol, VISA_SYMBOLS } from './status.js';
 
@@ -333,8 +334,53 @@ async function discoverFlashModels(apiKey, alreadyTriedSet, fetchFn) {
   }
 }
 
+async function checkInternetReachable(timeoutMs = 1500) {
+  let timer;
+  try {
+    await Promise.race([
+      dns.lookup('generativelanguage.googleapis.com'),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('DNS_TIMEOUT')), timeoutMs);
+      }),
+    ]);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function isNetworkOfflineError(err) {
+  const code = String(err?.code || err?.cause?.code || '').toUpperCase();
+  const name = String(err?.name || '');
+  const msg = String(err?.message || '');
+  if (
+    ['ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNREFUSED', 'ETIMEDOUT'].includes(code)
+  ) {
+    return true;
+  }
+  if (name === 'TimeoutError' || name === 'AbortError') return true;
+  return /fetch failed|network|enotfound|eai_again|enetunreach|timed?\s*out/i.test(msg);
+}
+
+const OFFLINE_OCR_RESULT = {
+  offline: true,
+  message: 'Đang ở chế độ ngoại tuyến, vui lòng nhập thông tin thủ công.',
+  data: null,
+};
+
 export async function extractForeignerDocsWithGemini(files = [], { fetchFn = fetch } = {}) {
+  if (!Array.isArray(files) || files.length === 0) {
+    const err = new Error('Vui lòng chọn hoặc chụp ít nhất 1 ảnh giấy tờ.');
+    err.statusCode = 400;
+    throw err;
+  }
+
   if (!config.geminiApiKey) {
+    if (config.isOffline || !(await checkInternetReachable())) {
+      return OFFLINE_OCR_RESULT;
+    }
     const err = new Error(
       'Hệ thống chưa được cấu hình khóa API đọc ảnh (GEMINI_API_KEY). Vui lòng nhập thông tin thủ công hoặc liên hệ Quản trị viên.'
     );
@@ -342,10 +388,8 @@ export async function extractForeignerDocsWithGemini(files = [], { fetchFn = fet
     throw err;
   }
 
-  if (!Array.isArray(files) || files.length === 0) {
-    const err = new Error('Vui lòng chọn hoặc chụp ít nhất 1 ảnh giấy tờ.');
-    err.statusCode = 400;
-    throw err;
+  if (!(await checkInternetReachable())) {
+    return OFFLINE_OCR_RESULT;
   }
 
   const parts = files.map((file) => ({
@@ -388,7 +432,10 @@ export async function extractForeignerDocsWithGemini(files = [], { fetchFn = fet
           return 'fatal';
         }
       } catch (networkErr) {
-        console.error(`[Gemini OCR] Lỗi kết nối với model "${modelName}":`, networkErr?.message || networkErr);
+        console.warn(`[Gemini OCR] Lỗi kết nối với model "${modelName}":`, networkErr?.message || networkErr);
+        if (isNetworkOfflineError(networkErr)) {
+          return 'offline';
+        }
         const err = new Error(
           'Không thể kết nối tới dịch vụ nhận diện ảnh Gemini Vision (quá thời gian hoặc lỗi mạng). Vui lòng thử lại hoặc nhập tay.'
         );
@@ -401,10 +448,17 @@ export async function extractForeignerDocsWithGemini(files = [], { fetchFn = fet
 
   let outcome = await tryModels(candidates);
 
+  if (outcome === 'offline') {
+    return OFFLINE_OCR_RESULT;
+  }
+
   if (outcome === 'all_404') {
     const discovered = await discoverFlashModels(config.geminiApiKey, tried, fetchFn);
     if (discovered.length > 0) {
       outcome = await tryModels(discovered);
+      if (outcome === 'offline') {
+        return OFFLINE_OCR_RESULT;
+      }
     }
   }
 

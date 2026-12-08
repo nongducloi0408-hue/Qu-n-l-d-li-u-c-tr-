@@ -15,6 +15,7 @@ import HouseholdsPage from './pages/HouseholdsPage.jsx';
 import EventsPage from './pages/EventsPage.jsx';
 import ReportsPage from './pages/ReportsPage.jsx';
 import ForeignerCategoriesPage from './pages/ForeignerCategoriesPage.jsx';
+import ExcelImportPage from './pages/ExcelImportPage.jsx';
 import AdminPage from './pages/AdminPage.jsx';
 import { hasPerm } from './utils/format.js';
 
@@ -45,6 +46,7 @@ export default function App() {
 
   const [residentFilters, setResidentFilters] = useState(DEFAULT_RESIDENT_FILTERS);
   const [foreignerCatFilter, setForeignerCatFilter] = useState('ALL');
+  const [excelImportSubject, setExcelImportSubject] = useState('');
   const [quickArea, setQuickArea] = useState('ALL');
   const [syncVersion, setSyncVersion] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -127,6 +129,11 @@ export default function App() {
     setActiveTab('foreigner_categories');
   };
 
+  const handleOpenExcelImport = (defaultSubject = '') => {
+    setExcelImportSubject(defaultSubject);
+    setActiveTab('excel_import');
+  };
+
   const handleQuickSearch = (keyword, areaId) => {
     handleNavigateResidents({
       search: keyword,
@@ -203,6 +210,7 @@ export default function App() {
               onFiltersChange={setResidentFilters}
               onOpenResident={(id) => setOpenResidentId(id)}
               onMutated={triggerSync}
+              onOpenExcelImport={() => handleOpenExcelImport('')}
               onAddResident={(defaultHh, defaultSubjectType = 'vietnamese') =>
                 setResidentFormState({
                   resident: null,
@@ -241,6 +249,7 @@ export default function App() {
               initialCategory={foreignerCatFilter}
               onOpenResident={(id) => setOpenResidentId(id)}
               onMutated={triggerSync}
+              onOpenExcelImport={() => handleOpenExcelImport('foreigner')}
               onAddForeigner={(catCode) =>
                 setResidentFormState({
                   resident: null,
@@ -249,6 +258,16 @@ export default function App() {
                   defaultForeignerCategory: catCode,
                 })
               }
+            />
+          ) : null}
+
+          {activeTab === 'excel_import' ? (
+            <ExcelImportPage
+              user={user}
+              areas={areas}
+              defaultSubjectType={excelImportSubject}
+              onImported={triggerSync}
+              onNavigateResidents={() => setActiveTab('residents')}
             />
           ) : null}
 

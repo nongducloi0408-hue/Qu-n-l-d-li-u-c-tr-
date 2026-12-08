@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { config } from './config.js';
@@ -23,18 +24,27 @@ const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
+const cspDirectives = {
+  defaultSrc: ["'self'"],
+  scriptSrc: ["'self'"],
+  styleSrc: ["'self'", "'unsafe-inline'"],
+  fontSrc: ["'self'", 'data:'],
+  imgSrc: ["'self'", 'data:', 'blob:'],
+  connectSrc: ["'self'"],
+};
+if (config.isOffline || !config.isProd) {
+  // Không tự động nâng cấp HTTP -> HTTPS khi truy cập qua IP LAN nội bộ (http://192.168.x.x:4000)
+  cspDirectives.upgradeInsecureRequests = null;
+}
+
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: 'cross-origin' },
+    crossOriginOpenerPolicy: config.isOffline ? false : { policy: 'same-origin' },
+    originAgentCluster: config.isOffline ? false : true,
+    hsts: config.isOffline ? false : undefined,
     contentSecurityPolicy: {
-      directives: {
-        defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
-        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-        fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
-        imgSrc: ["'self'", 'data:', 'blob:'],
-        connectSrc: ["'self'"],
-      },
+      directives: cspDirectives,
     },
   })
 );
@@ -90,7 +100,7 @@ app.use((req, res, next) => {
   return corsMiddleware(req, res, next);
 });
 
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '10mb' }));
 
 app.get('/api/health', (req, res) => {
   res.json({
@@ -98,6 +108,7 @@ app.get('/api/health', (req, res) => {
     service: 'quan-ly-cu-tru-ca-phuong-quyet-thang',
     unit: 'CÔNG AN TỈNH THÁI NGUYÊN - CÔNG AN PHƯỜNG QUYẾT THẮNG',
     dbClient: config.dbClient,
+    offlineMode: config.isOffline,
     timestamp: new Date().toISOString(),
   });
 });
@@ -111,9 +122,13 @@ app.use('/api/events', eventRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/admin', adminRoutes);
 
-// Phục vụ bản build React tĩnh nếu chạy chế độ production một cổng
+// Phục vụ bản build React tĩnh khi chạy chế độ production / offline một cổng
 const clientDist = path.resolve(__dirname, '../../client/dist');
-if (fs.existsSync(clientDist)) {
+const shouldServeStatic =
+  (config.isProd || config.isOffline || process.env.SERVE_CLIENT !== 'false') &&
+  fs.existsSync(clientDist);
+
+if (shouldServeStatic) {
   app.use(express.static(clientDist));
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api')) return next();
@@ -133,14 +148,41 @@ app.use((err, req, res, next) => {
   return res.status(500).json({ message: 'Đã xảy ra lỗi hệ thống. Vui lòng thử lại sau.' });
 });
 
+function getLanIpv4Addresses() {
+  const nets = os.networkInterfaces();
+  const ips = [];
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      const familyV4 = net.family === 'IPv4' || net.family === 4;
+      if (familyV4 && !net.internal) {
+        ips.push(net.address);
+      }
+    }
+  }
+  return ips;
+}
+
 async function bootstrap() {
   await createSchema();
   await seedDatabase({ reset: false });
 
   app.listen(config.port, '0.0.0.0', () => {
     console.log(
-      `[CÔNG AN PHƯỜNG QUYẾT THẮNG] API Quản lý Cư trú (${config.dbClient}) đang chạy tại http://localhost:${config.port}`
+      `[CÔNG AN PHƯỜNG QUYẾT THẮNG] Hệ thống Quản lý Cư trú (${config.dbClient}${
+        config.isOffline ? ' - OFFLINE' : ''
+      }) đang chạy tại http://localhost:${config.port}`
     );
+    if (config.dbClient === 'sqlite') {
+      console.log(`[SQLite] Tệp dữ liệu cục bộ: ${config.dbPath}`);
+    }
+    const lanIps = getLanIpv4Addresses();
+    if (lanIps.length > 0) {
+      console.log(
+        `[MẠNG NỘI BỘ LAN] Các máy khác cùng Wi-Fi/mạng LAN truy cập: ${lanIps
+          .map((ip) => `http://${ip}:${config.port}`)
+          .join('  |  ')}`
+      );
+    }
   });
 }
 

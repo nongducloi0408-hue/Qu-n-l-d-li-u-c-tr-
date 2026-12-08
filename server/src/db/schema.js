@@ -55,6 +55,11 @@ async function ensureColumns() {
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_foreigner_cat ON residents(foreigner_category);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_visa_symbol ON residents(visa_symbol);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_has_children ON residents(has_children);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_id_number ON residents(id_number);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_upper_id_number ON residents(upper(id_number));');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_subject_area ON residents(subject_type, area_id);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_full_name ON residents(full_name);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_status ON residents(residence_status);');
 
   // Tự động phân loại Diện 1..4 cho các hồ sơ người nước ngoài cũ chưa có foreigner_category
   const missingCatRows = await queryAll(

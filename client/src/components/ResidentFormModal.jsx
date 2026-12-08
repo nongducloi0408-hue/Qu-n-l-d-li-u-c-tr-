@@ -5,6 +5,7 @@ import DateInput from './DateInput.jsx';
 import VisaSymbolSelect from './VisaSymbolSelect.jsx';
 import { apiRequest, apiUpload } from '../api/client.js';
 import { captureVideoFrameAsFile, compressImageFile, isSupportedImageFile } from '../utils/image.js';
+import { parseTd3MrzClient } from '../utils/mrz.js';
 import {
   DECLARATION_STATUSES,
   ENTRY_DOC_TYPES,
@@ -115,7 +116,13 @@ export default function ResidentFormModal({
   const [scanImages, setScanImages] = useState([]); // { id, file, previewUrl, name }
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState('');
+  const [scanNotice, setScanNotice] = useState('');
   const [scanSuccess, setScanSuccess] = useState('');
+  const [mrzOpen, setMrzOpen] = useState(false);
+  const [mrzText, setMrzText] = useState('');
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
   const [autoFilledFields, setAutoFilledFields] = useState(() => new Set());
   const [uncertainFields, setUncertainFields] = useState(() => new Set());
   const [zoomedUrl, setZoomedUrl] = useState('');
@@ -138,7 +145,13 @@ export default function ResidentFormModal({
   };
 
   useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
     return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
       }
@@ -153,6 +166,7 @@ export default function ResidentFormModal({
     if (incoming.length === 0) return;
 
     setScanError('');
+    setScanNotice('');
     setScanSuccess('');
 
     const valid = incoming.filter(isSupportedImageFile);
@@ -228,15 +242,72 @@ export default function ResidentFormModal({
     }
   };
 
+  const handleParseLocalMrz = () => {
+    setScanError('');
+    setScanNotice('');
+    setScanSuccess('');
+
+    const parsed = parseTd3MrzClient(mrzText);
+    if (!parsed) {
+      setScanError(
+        'Chưa nhận diện được mã MRZ hộ chiếu hợp lệ. Vui lòng nhập đủ 2 dòng ở đáy trang hộ chiếu (dòng 1 bắt đầu bằng P<...).'
+      );
+      return;
+    }
+
+    const filled = new Set();
+    setForm((prev) => {
+      const next = { ...prev };
+      if (parsed.full_name) {
+        next.full_name = parsed.full_name;
+        filled.add('full_name');
+      }
+      if (parsed.date_of_birth) {
+        next.dob = parsed.date_of_birth;
+        filled.add('dob');
+      }
+      if (parsed.gender) {
+        next.gender = parsed.gender;
+        filled.add('gender');
+      }
+      if (parsed.nationality) {
+        next.nationality = parsed.nationality;
+        filled.add('nationality');
+      }
+      if (parsed.passport_number) {
+        next.id_number = parsed.passport_number;
+        filled.add('id_number');
+      }
+      if (parsed.passport_expiry_date) {
+        next.passport_expiry_date = parsed.passport_expiry_date;
+        filled.add('passport_expiry_date');
+      }
+      return next;
+    });
+
+    setAutoFilledFields(filled);
+    setUncertainFields(new Set());
+    setScanSuccess(
+      `Đã giải mã MRZ cục bộ (không cần Internet) và điền ${filled.size} trường thông tin hộ chiếu. Vui lòng kiểm tra lại trước khi Lưu.`
+    );
+  };
+
   const handleScanDocuments = async () => {
     if (scanImages.length === 0) {
       setScanError('Vui lòng chụp hoặc tải lên ít nhất 1 ảnh giấy tờ trước khi đọc tự động.');
       return;
     }
 
-    setScanning(true);
     setScanError('');
+    setScanNotice('');
     setScanSuccess('');
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setScanNotice('Đang ở chế độ ngoại tuyến, vui lòng nhập thông tin thủ công.');
+      return;
+    }
+
+    setScanning(true);
 
     try {
       const fd = new FormData();
@@ -245,7 +316,13 @@ export default function ResidentFormModal({
       });
 
       const res = await apiUpload('/residents/ocr-documents', fd);
-      const d = res?.data || {};
+      if (res?.offline || !res?.data) {
+        setScanNotice(
+          res?.message || 'Đang ở chế độ ngoại tuyến, vui lòng nhập thông tin thủ công.'
+        );
+        return;
+      }
+      const d = res.data;
 
       const filled = new Set();
       const uncertain = new Set();
@@ -347,10 +424,22 @@ export default function ResidentFormModal({
         `Đã tự động điền ${filled.size} trường thông tin từ ${scanImages.length} ảnh (ô màu vàng nhạt). Vui lòng đối chiếu lại với ảnh giấy tờ bên cạnh trước khi bấm Lưu.`
       );
     } catch (err) {
-      setScanError(
-        err?.message ||
-          'Không thể đọc thông tin từ ảnh. Bạn vẫn có thể tiếp tục nhập hoặc chỉnh sửa thủ công bên dưới.'
-      );
+      const msg = String(err?.message || '');
+      const isOfflineOrNetwork =
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        err instanceof TypeError ||
+        err?.status === 502 ||
+        err?.status === 503 ||
+        /failed to fetch|networkerror|load failed|ngoại tuyến|không thể kết nối/i.test(msg);
+
+      if (isOfflineOrNetwork) {
+        setScanNotice('Đang ở chế độ ngoại tuyến, vui lòng nhập thông tin thủ công.');
+      } else {
+        setScanError(
+          msg ||
+            'Không thể đọc thông tin từ ảnh. Bạn vẫn có thể tiếp tục nhập hoặc chỉnh sửa thủ công bên dưới.'
+        );
+      }
     } finally {
       setScanning(false);
     }
@@ -629,8 +718,55 @@ export default function ResidentFormModal({
               >
                 <Upload size={14} /> Tải ảnh từ máy
               </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setMrzOpen((v) => !v)}
+                disabled={scanning}
+                title="Giải mã 2 dòng mã MRZ trên hộ chiếu hoàn toàn ngoại tuyến"
+              >
+                <ScanText size={14} /> {mrzOpen ? 'Ẩn nhập MRZ' : 'Đọc mã MRZ (Offline)'}
+              </button>
             </div>
           </div>
+
+          {!isOnline ? (
+            <div className="alert-box alert-info" style={{ marginTop: 10, marginBottom: 0 }}>
+              Đang ở chế độ ngoại tuyến, vui lòng nhập thông tin thủ công (hoặc dùng tính năng{' '}
+              <strong>Đọc mã MRZ (Offline)</strong> ở trên nếu có sẵn 2 dòng mã hộ chiếu).
+            </div>
+          ) : null}
+
+          {mrzOpen ? (
+            <div className="mrz-offline-box">
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#1B5E20', marginBottom: 4 }}>
+                Nhập hoặc dán 2 dòng mã MRZ ở đáy trang nhân thân hộ chiếu (hoạt động 100% không cần mạng):
+              </div>
+              <textarea
+                className="textarea"
+                rows={2}
+                value={mrzText}
+                onChange={(e) => setMrzText(e.target.value)}
+                placeholder={'P<JPNTAKAHASHI<<KENJI<<<<<<<<<<<<<<<<<<<<<<<\nTK88492014JPN8603271M2805152<<<<<<<<<<<<<<04'}
+                style={{ fontFamily: 'monospace', fontSize: 12, textTransform: 'uppercase' }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setMrzText('');
+                    setScanError('');
+                  }}
+                >
+                  Xóa trắng
+                </button>
+                <button type="button" className="btn btn-primary btn-sm" onClick={handleParseLocalMrz}>
+                  <Sparkles size={13} /> Giải mã &amp; Điền vào form
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           <input
             ref={cameraInputRef}
@@ -684,6 +820,11 @@ export default function ResidentFormModal({
             </div>
           ) : null}
 
+          {scanNotice ? (
+            <div className="alert-box alert-info" style={{ marginTop: 10, marginBottom: 0 }}>
+              {scanNotice}
+            </div>
+          ) : null}
           {scanError ? (
             <div className="alert-box alert-error" style={{ marginTop: 10, marginBottom: 0 }}>
               {scanError}

@@ -6,6 +6,7 @@ import {
   Home,
   History,
   FileBarChart2,
+  FileSpreadsheet,
   ShieldCheck,
   LogOut,
 } from 'lucide-react';
@@ -29,6 +30,9 @@ export default function Sidebar({
     { id: 'households', label: 'Hộ & Cơ sở lưu trú', icon: Home, section: 'main' },
     { id: 'events', label: 'Lịch sử biến động', icon: History, section: 'main' },
     { id: 'foreigner_categories', label: '04 Diện NNN (Tầng 4)', icon: Layers, section: 'main' },
+    ...(hasPerm(user, 'create')
+      ? [{ id: 'excel_import', label: 'Nhập từ Excel', icon: FileSpreadsheet, section: 'main' }]
+      : []),
     { id: 'reports', label: 'Báo cáo & Tổng hợp', icon: FileBarChart2, section: 'report' },
   ];
 

@@ -1,7 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 import rateLimit from 'express-rate-limit';
-import { execute, queryAll, queryOne, runTransaction } from '../db/adapter.js';
+import { execute, isPostgres, queryAll, queryOne, runTransaction } from '../db/adapter.js';
 import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
 import { buildAreaFilter, canAccessArea, hasPermission, requireAnyPermission, requirePermission } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
@@ -73,6 +73,13 @@ router.post(
   asyncHandler(async (req, res) => {
     try {
       const extracted = await extractForeignerDocsWithGemini(req.files || []);
+      if (extracted?.offline) {
+        return res.json({
+          offline: true,
+          message: extracted.message || 'Đang ở chế độ ngoại tuyến, vui lòng nhập thông tin thủ công.',
+          data: null,
+        });
+      }
       await logAudit({
         user: req.user,
         action: 'OCR_SCAN',
@@ -367,6 +374,655 @@ router.get(
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="danh-sach-nhan-khau.csv"');
     res.send(csv);
+  })
+);
+
+router.post(
+  '/check-duplicates',
+  requirePermission('create'),
+  asyncHandler(async (req, res) => {
+    const rawIds = Array.isArray(req.body?.idNumbers) ? req.body.idNumbers : [];
+    const cleanIds = Array.from(
+      new Set(rawIds.map((x) => String(x || '').trim().toUpperCase()).filter(Boolean))
+    ).slice(0, 5000);
+
+    if (cleanIds.length === 0) {
+      return res.json({ duplicates: {} });
+    }
+
+    const duplicates = {};
+    const CHUNK = 250;
+    for (let i = 0; i < cleanIds.length; i += CHUNK) {
+      const slice = cleanIds.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => '?').join(', ');
+      const found = await queryAll(
+        `SELECT r.id, r.id_number, r.full_name, r.subject_type, r.area_id, r.residence_type,
+                a.name AS area_name
+         FROM residents r
+         LEFT JOIN areas a ON r.area_id = a.id
+         WHERE upper(r.id_number) IN (${placeholders})`,
+        slice
+      );
+      for (const row of found) {
+        const key = String(row.id_number || '').trim().toUpperCase();
+        duplicates[key] = {
+          id: row.id,
+          id_number: row.id_number,
+          full_name: row.full_name,
+          subject_type: row.subject_type,
+          area_id: row.area_id,
+          area_name: row.area_name || '',
+          residence_type: row.residence_type,
+          canOverwrite: canAccessArea(req.user, row.area_id),
+        };
+      }
+    }
+
+    res.json({ duplicates });
+  })
+);
+
+function normalizeAreaLookupKey(str) {
+  return String(str || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+router.post(
+  '/import-excel',
+  requirePermission('create'),
+  asyncHandler(async (req, res) => {
+    const {
+      rows = [],
+      duplicateMode = 'skip',
+      fileName = '',
+      sheetName = '',
+    } = req.body || {};
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return res.status(400).json({ message: 'Không có dòng dữ liệu nào để nhập từ file Excel.' });
+    }
+    if (rows.length > 5000) {
+      return res.status(400).json({ message: 'Mỗi đợt nhập Excel tối đa 5.000 dòng để đảm bảo hiệu năng.' });
+    }
+
+    const cleanDupMode = duplicateMode === 'overwrite' ? 'overwrite' : 'skip';
+    if (cleanDupMode === 'overwrite' && !hasPermission(req.user, 'edit')) {
+      return res.status(403).json({
+        message: 'Tài khoản không có quyền chỉnh sửa (edit) để cập nhật đè hồ sơ đã tồn tại.',
+      });
+    }
+
+    const allAreas = await queryAll('SELECT id, name, code FROM areas');
+    const areaById = new Map();
+    const areaByKey = new Map();
+    for (const a of allAreas) {
+      areaById.set(Number(a.id), a);
+      if (a.name) areaByKey.set(normalizeAreaLookupKey(a.name), a);
+      if (a.code) areaByKey.set(normalizeAreaLookupKey(a.code), a);
+    }
+
+    const allHouseholds = await queryAll('SELECT id, code, name, area_id FROM households');
+    const hhById = new Map();
+    const hhByKey = new Map();
+    for (const h of allHouseholds) {
+      hhById.set(Number(h.id), h);
+      if (h.code) hhByKey.set(normalizeAreaLookupKey(h.code), h);
+      if (h.name) hhByKey.set(normalizeAreaLookupKey(h.name), h);
+    }
+
+    const candidateIds = Array.from(
+      new Set(
+        rows
+          .map((r) => String(r?.id_number || '').trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
+
+    const existingByIdNum = new Map();
+    const LOOKUP_CHUNK = 250;
+    for (let i = 0; i < candidateIds.length; i += LOOKUP_CHUNK) {
+      const slice = candidateIds.slice(i, i + LOOKUP_CHUNK);
+      const placeholders = slice.map(() => '?').join(', ');
+      const found = await queryAll(
+        `SELECT r.*, a.name AS area_name
+         FROM residents r
+         LEFT JOIN areas a ON r.area_id = a.id
+         WHERE upper(r.id_number) IN (${placeholders})`,
+        slice
+      );
+      for (const item of found) {
+        existingByIdNum.set(String(item.id_number || '').trim().toUpperCase(), item);
+      }
+    }
+
+    const now = getNowTimestamp();
+    const today = getTodayIso();
+    const toInsert = [];
+    const toUpdate = [];
+    const errors = [];
+    let skippedCount = 0;
+    const seenInFile = new Map();
+
+    for (let idx = 0; idx < rows.length; idx++) {
+      const raw = rows[idx] || {};
+      const rowNum = Number(raw.rowNumber || idx + 2);
+      const subjectType = raw.subject_type === 'foreigner' ? 'foreigner' : 'vietnamese';
+      const fullName = String(raw.full_name || '').trim();
+      const idNumber = String(raw.id_number || '').trim().toUpperCase();
+      const address = String(raw.address || '').trim();
+      const cleanDob = normalizeDateToIso(raw.dob);
+      const nationality =
+        subjectType === 'foreigner' ? String(raw.nationality || '').trim() : 'Việt Nam';
+
+      if (!fullName || !cleanDob || !idNumber || !address) {
+        errors.push({
+          rowNumber: rowNum,
+          full_name: fullName,
+          id_number: idNumber,
+          message: 'Thiếu hoặc sai định dạng Họ tên, Ngày sinh, Số CCCD/Hộ chiếu hoặc Địa chỉ.',
+        });
+        continue;
+      }
+
+      if (subjectType === 'foreigner' && !nationality) {
+        errors.push({
+          rowNumber: rowNum,
+          full_name: fullName,
+          id_number: idNumber,
+          message: 'Thiếu Quốc tịch cho hồ sơ Người nước ngoài.',
+        });
+        continue;
+      }
+
+      let resolvedArea = null;
+      if (raw.area_id && areaById.has(Number(raw.area_id))) {
+        resolvedArea = areaById.get(Number(raw.area_id));
+      } else if (raw.area_name) {
+        resolvedArea = areaByKey.get(normalizeAreaLookupKey(raw.area_name)) || null;
+      } else if (raw.area) {
+        resolvedArea = areaByKey.get(normalizeAreaLookupKey(raw.area)) || null;
+      }
+
+      if (!resolvedArea) {
+        errors.push({
+          rowNumber: rowNum,
+          full_name: fullName,
+          id_number: idNumber,
+          message: `Không tìm thấy khu vực địa bàn "${raw.area_name || raw.area || ''}".`,
+        });
+        continue;
+      }
+
+      if (!canAccessArea(req.user, resolvedArea.id)) {
+        errors.push({
+          rowNumber: rowNum,
+          full_name: fullName,
+          id_number: idNumber,
+          message: `Tài khoản không có quyền nhập dữ liệu tại "${resolvedArea.name}".`,
+        });
+        continue;
+      }
+
+      let resolvedHh = null;
+      if (raw.household_id && hhById.has(Number(raw.household_id))) {
+        resolvedHh = hhById.get(Number(raw.household_id));
+      } else if (raw.household_name) {
+        resolvedHh = hhByKey.get(normalizeAreaLookupKey(raw.household_name)) || null;
+      }
+      if (resolvedHh && !canAccessArea(req.user, resolvedHh.area_id)) {
+        resolvedHh = null;
+      }
+
+      const cleanRegDate = normalizeDateToIso(raw.registration_date) || today;
+      const cleanExpiryInput = raw.expiry_date ? normalizeDateToIso(raw.expiry_date) : null;
+      const finalResType =
+        String(raw.residence_type || '').trim() ||
+        (subjectType === 'foreigner' ? 'Tạm trú' : 'Tạm trú');
+      const finalResStatus = String(raw.residence_status || '').trim() || 'Đang cư trú';
+      const cleanExpiry =
+        finalResType === 'Thường trú' && !cleanExpiryInput ? null : cleanExpiryInput;
+
+      const cleanPassportExp =
+        subjectType === 'foreigner' && raw.passport_expiry_date
+          ? normalizeDateToIso(raw.passport_expiry_date)
+          : null;
+      const cleanVisaIssueDate =
+        subjectType === 'foreigner' && raw.visa_issue_date
+          ? normalizeDateToIso(raw.visa_issue_date)
+          : null;
+      const cleanVisaExp =
+        subjectType === 'foreigner' && raw.visa_expiry_date
+          ? normalizeDateToIso(raw.visa_expiry_date)
+          : null;
+      const cleanEntryDate =
+        subjectType === 'foreigner' && raw.entry_date
+          ? normalizeDateToIso(raw.entry_date)
+          : null;
+
+      const cleanVisaSymbol = subjectType === 'foreigner' ? normalizeVisaSymbol(raw.visa_symbol) : '';
+      const cleanVisaNumber =
+        subjectType === 'foreigner' ? String(raw.visa_number || '').trim().toUpperCase() : '';
+      const cleanEntryDocType =
+        subjectType === 'foreigner'
+          ? inferEntryDocType({
+              entry_doc_type: raw.entry_doc_type,
+              visa_type: raw.visa_type,
+              visa_symbol: cleanVisaSymbol,
+              visa_number: cleanVisaNumber,
+            })
+          : '';
+      const cleanVisaType =
+        subjectType === 'foreigner'
+          ? String(raw.visa_type || '').trim() ||
+            (cleanEntryDocType === 'Thẻ tạm trú'
+              ? 'Thẻ tạm trú (TRC)'
+              : cleanEntryDocType === 'Miễn thị thực'
+              ? 'Miễn thị thực'
+              : cleanVisaSymbol
+              ? `Thị thực ${cleanVisaSymbol}`
+              : cleanEntryDocType)
+          : '';
+      const finalForeignerCategory =
+        subjectType === 'foreigner'
+          ? String(raw.foreigner_category || '').trim() ||
+            inferForeignerCategory({
+              visa_type: cleanVisaType,
+              visa_symbol: cleanVisaSymbol,
+              entry_doc_type: cleanEntryDocType,
+              residence_type: finalResType,
+              sponsor_name: raw.sponsor_name,
+              stay_reason: raw.stay_reason,
+              registration_date: cleanRegDate,
+              expiry_date: cleanExpiry,
+            })
+          : '';
+
+      const childNorm = normalizeResidentChildrenPayload(
+        {
+          has_children: raw.has_children ?? false,
+          children_count: raw.children_count ?? 0,
+          children: Array.isArray(raw.children) ? raw.children : [],
+        },
+        nationality
+      );
+      if (!childNorm.ok) {
+        errors.push({
+          rowNumber: rowNum,
+          full_name: fullName,
+          id_number: idNumber,
+          message: childNorm.message,
+        });
+        continue;
+      }
+
+      if (seenInFile.has(idNumber)) {
+        skippedCount++;
+        continue;
+      }
+      seenInFile.set(idNumber, true);
+
+      const prepared = {
+        rowNum,
+        subjectType,
+        household_id: resolvedHh ? resolvedHh.id : null,
+        full_name: fullName,
+        dob: cleanDob,
+        gender: String(raw.gender || 'Nam').trim() || 'Nam',
+        id_type: subjectType === 'foreigner' ? 'Hộ chiếu' : String(raw.id_type || 'CCCD').trim() || 'CCCD',
+        id_number: idNumber,
+        phone: String(raw.phone || '').trim(),
+        area_id: resolvedArea.id,
+        area_name: resolvedArea.name,
+        address,
+        residence_type: finalResType,
+        residence_status: finalResStatus,
+        registration_date: cleanRegDate,
+        expiry_date: cleanExpiry,
+        notes: String(raw.notes || '').trim(),
+        hometown: subjectType === 'vietnamese' ? String(raw.hometown || '').trim() : '',
+        permanent_address: subjectType === 'vietnamese' ? String(raw.permanent_address || '').trim() : '',
+        occupation: String(raw.occupation || '').trim(),
+        relationship:
+          subjectType === 'vietnamese'
+            ? String(raw.relationship || 'Thành viên').trim() || 'Thành viên'
+            : 'Khách lưu trú',
+        stay_reason: String(raw.stay_reason || '').trim(),
+        nationality,
+        passport_expiry_date: cleanPassportExp,
+        entry_doc_type: cleanEntryDocType,
+        visa_type: cleanVisaType,
+        visa_symbol: cleanVisaSymbol,
+        visa_number: cleanVisaNumber,
+        visa_issue_date: cleanVisaIssueDate,
+        visa_expiry_date: cleanVisaExp,
+        entry_date: cleanEntryDate,
+        entry_port: subjectType === 'foreigner' ? String(raw.entry_port || '').trim() : '',
+        sponsor_name: subjectType === 'foreigner' ? String(raw.sponsor_name || '').trim() : '',
+        sponsor_phone: subjectType === 'foreigner' ? String(raw.sponsor_phone || '').trim() : '',
+        declaration_status:
+          subjectType === 'foreigner'
+            ? String(raw.declaration_status || 'Đã khai báo').trim() || 'Đã khai báo'
+            : 'Đã khai báo',
+        job_position: subjectType === 'foreigner' ? String(raw.job_position || '').trim() : '',
+        workplace: subjectType === 'foreigner' ? String(raw.workplace || '').trim() : '',
+        workplace_address: subjectType === 'foreigner' ? String(raw.workplace_address || '').trim() : '',
+        work_permit_status: subjectType === 'foreigner' ? String(raw.work_permit_status || '').trim() : '',
+        foreigner_category: finalForeignerCategory,
+        hasChildren: childNorm.hasChildren,
+        childrenCount: childNorm.childrenCount,
+        childrenJson: childNorm.childrenJson,
+      };
+
+      const existing = existingByIdNum.get(idNumber);
+      if (existing) {
+        if (cleanDupMode === 'skip') {
+          skippedCount++;
+          continue;
+        }
+        if (!canAccessArea(req.user, existing.area_id)) {
+          errors.push({
+            rowNumber: rowNum,
+            full_name: fullName,
+            id_number: idNumber,
+            message: `Hồ sơ trùng đang thuộc "${existing.area_name}" nằm ngoài phạm vi phụ trách.`,
+          });
+          continue;
+        }
+        toUpdate.push({ existing, prepared });
+      } else {
+        toInsert.push(prepared);
+      }
+    }
+
+    const pg = isPostgres();
+    const BATCH_SIZE = 100;
+    let insertedCount = 0;
+    let updatedCount = 0;
+
+    await runTransaction(async () => {
+      if (toInsert.length > 0) {
+        if (pg) {
+          for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
+            const batch = toInsert.slice(i, i + BATCH_SIZE);
+            const rowTuple = `(${new Array(45).fill('?').join(', ')})`;
+            const valuesSql = batch.map(() => rowTuple).join(', ');
+            const params = [];
+            for (const p of batch) {
+              params.push(
+                p.subjectType,
+                p.household_id,
+                p.full_name,
+                p.dob,
+                p.gender,
+                p.id_type,
+                p.id_number,
+                p.phone,
+                p.area_id,
+                p.address,
+                p.residence_type,
+                p.residence_status,
+                p.registration_date,
+                p.expiry_date,
+                p.notes,
+                p.hometown,
+                p.permanent_address,
+                p.occupation,
+                p.relationship,
+                p.stay_reason,
+                p.nationality,
+                p.passport_expiry_date,
+                p.entry_doc_type,
+                p.visa_type,
+                p.visa_symbol,
+                p.visa_number,
+                p.visa_issue_date,
+                p.visa_expiry_date,
+                p.entry_date,
+                p.entry_port,
+                p.sponsor_name,
+                p.sponsor_phone,
+                p.declaration_status,
+                p.job_position,
+                p.workplace,
+                p.workplace_address,
+                p.work_permit_status,
+                p.foreigner_category,
+                p.hasChildren,
+                p.childrenCount,
+                p.childrenJson,
+                req.user.id,
+                req.user.id,
+                now,
+                now
+              );
+            }
+
+            const insertedRows = await queryAll(
+              `INSERT INTO residents (
+                subject_type, household_id, full_name, dob, gender, id_type, id_number, phone,
+                area_id, address, residence_type, residence_status, registration_date, expiry_date, notes,
+                hometown, permanent_address, occupation, relationship, stay_reason,
+                nationality, passport_expiry_date, entry_doc_type, visa_type, visa_symbol, visa_number, visa_issue_date, visa_expiry_date,
+                entry_date, entry_port, sponsor_name, sponsor_phone, declaration_status,
+                job_position, workplace, workplace_address, work_permit_status, foreigner_category,
+                has_children, children_count, children_json,
+                created_by, updated_by, created_at, updated_at
+              ) VALUES ${valuesSql} RETURNING id`,
+              params
+            );
+
+            const eventTuple = `(${new Array(11).fill('?').join(', ')})`;
+            const eventValuesSql = batch.map(() => eventTuple).join(', ');
+            const eventParams = [];
+            for (let j = 0; j < batch.length; j++) {
+              const p = batch[j];
+              const newId = insertedRows[j]?.id;
+              eventParams.push(
+                newId,
+                p.household_id,
+                p.area_id,
+                'Đăng ký mới',
+                p.registration_date,
+                null,
+                p.expiry_date,
+                p.subjectType === 'foreigner'
+                  ? `Nhập Excel: Khai báo tạm trú NNN (${p.nationality}) tại ${p.address}`
+                  : `Nhập Excel: Đăng ký ${p.residence_type} tại ${p.address}`,
+                req.user.id,
+                req.user.full_name,
+                now
+              );
+            }
+            await queryAll(
+              `INSERT INTO residence_events (
+                resident_id, household_id, area_id, event_type, event_date, previous_expiry, new_expiry, description, performed_by, performed_by_name, created_at
+              ) VALUES ${eventValuesSql} RETURNING id`,
+              eventParams
+            );
+            insertedCount += batch.length;
+          }
+        } else {
+          for (const p of toInsert) {
+            const ins = await execute(
+              `INSERT INTO residents (
+                subject_type, household_id, full_name, dob, gender, id_type, id_number, phone,
+                area_id, address, residence_type, residence_status, registration_date, expiry_date, notes,
+                hometown, permanent_address, occupation, relationship, stay_reason,
+                nationality, passport_expiry_date, entry_doc_type, visa_type, visa_symbol, visa_number, visa_issue_date, visa_expiry_date,
+                entry_date, entry_port, sponsor_name, sponsor_phone, declaration_status,
+                job_position, workplace, workplace_address, work_permit_status, foreigner_category,
+                has_children, children_count, children_json,
+                created_by, updated_by, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                p.subjectType,
+                p.household_id,
+                p.full_name,
+                p.dob,
+                p.gender,
+                p.id_type,
+                p.id_number,
+                p.phone,
+                p.area_id,
+                p.address,
+                p.residence_type,
+                p.residence_status,
+                p.registration_date,
+                p.expiry_date,
+                p.notes,
+                p.hometown,
+                p.permanent_address,
+                p.occupation,
+                p.relationship,
+                p.stay_reason,
+                p.nationality,
+                p.passport_expiry_date,
+                p.entry_doc_type,
+                p.visa_type,
+                p.visa_symbol,
+                p.visa_number,
+                p.visa_issue_date,
+                p.visa_expiry_date,
+                p.entry_date,
+                p.entry_port,
+                p.sponsor_name,
+                p.sponsor_phone,
+                p.declaration_status,
+                p.job_position,
+                p.workplace,
+                p.workplace_address,
+                p.work_permit_status,
+                p.foreigner_category,
+                p.hasChildren,
+                p.childrenCount,
+                p.childrenJson,
+                req.user.id,
+                req.user.id,
+                now,
+                now,
+              ]
+            );
+            await execute(
+              `INSERT INTO residence_events (
+                resident_id, household_id, area_id, event_type, event_date, previous_expiry, new_expiry, description, performed_by, performed_by_name, created_at
+              ) VALUES (?, ?, ?, 'Đăng ký mới', ?, NULL, ?, ?, ?, ?, ?)`,
+              [
+                ins.lastInsertRowid,
+                p.household_id,
+                p.area_id,
+                p.registration_date,
+                p.expiry_date,
+                p.subjectType === 'foreigner'
+                  ? `Nhập Excel: Khai báo tạm trú NNN (${p.nationality}) tại ${p.address}`
+                  : `Nhập Excel: Đăng ký ${p.residence_type} tại ${p.address}`,
+                req.user.id,
+                req.user.full_name,
+                now,
+              ]
+            );
+            insertedCount++;
+          }
+        }
+      }
+
+      for (const { existing, prepared: p } of toUpdate) {
+        await execute(
+          `UPDATE residents
+           SET subject_type = ?, household_id = COALESCE(?, household_id), full_name = ?, dob = ?, gender = ?,
+               id_type = ?, phone = ?, area_id = ?, address = ?, residence_type = ?, residence_status = ?,
+               registration_date = ?, expiry_date = ?, notes = ?,
+               hometown = ?, permanent_address = ?, occupation = ?, relationship = ?, stay_reason = ?,
+               nationality = ?, passport_expiry_date = ?, entry_doc_type = ?, visa_type = ?, visa_symbol = ?, visa_number = ?,
+               visa_issue_date = ?, visa_expiry_date = ?, entry_date = ?, entry_port = ?, sponsor_name = ?, sponsor_phone = ?,
+               declaration_status = ?, job_position = ?, workplace = ?, workplace_address = ?, work_permit_status = ?,
+               foreigner_category = ?, has_children = ?, children_count = ?, children_json = ?,
+               updated_by = ?, updated_at = ?
+           WHERE id = ?`,
+          [
+            p.subjectType,
+            p.household_id,
+            p.full_name,
+            p.dob,
+            p.gender,
+            p.id_type,
+            p.phone,
+            p.area_id,
+            p.address,
+            p.residence_type,
+            p.residence_status,
+            p.registration_date,
+            p.expiry_date,
+            p.notes,
+            p.hometown,
+            p.permanent_address,
+            p.occupation,
+            p.relationship,
+            p.stay_reason,
+            p.nationality,
+            p.passport_expiry_date,
+            p.entry_doc_type,
+            p.visa_type,
+            p.visa_symbol,
+            p.visa_number,
+            p.visa_issue_date,
+            p.visa_expiry_date,
+            p.entry_date,
+            p.entry_port,
+            p.sponsor_name,
+            p.sponsor_phone,
+            p.declaration_status,
+            p.job_position,
+            p.workplace,
+            p.workplace_address,
+            p.work_permit_status,
+            p.foreigner_category,
+            p.hasChildren,
+            p.childrenCount,
+            p.childrenJson,
+            req.user.id,
+            now,
+            existing.id,
+          ]
+        );
+        await execute(
+          `INSERT INTO residence_events (
+            resident_id, household_id, area_id, event_type, event_date, previous_expiry, new_expiry, description, performed_by, performed_by_name, created_at
+          ) VALUES (?, ?, ?, 'Cập nhật thông tin', ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            existing.id,
+            p.household_id ?? existing.household_id,
+            p.area_id,
+            today,
+            existing.expiry_date,
+            p.expiry_date,
+            `Cập nhật đè từ file Excel${fileName ? ` (${fileName})` : ''}`,
+            req.user.id,
+            req.user.full_name,
+            now,
+          ]
+        );
+        updatedCount++;
+      }
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'IMPORT_EXCEL',
+      entityType: 'resident',
+      entityLabel: `Nhập Excel ${insertedCount + updatedCount} nhân khẩu${fileName ? ` (${fileName})` : ''}`,
+      details: `Sheet: ${sheetName || 'N/A'} | Thêm mới: ${insertedCount} | Cập nhật đè: ${updatedCount} | Bỏ qua trùng: ${skippedCount} | Lỗi: ${errors.length}`,
+    });
+
+    res.json({
+      insertedCount,
+      updatedCount,
+      skippedCount,
+      errorCount: errors.length,
+      errors,
+      message: `Hoàn tất nhập Excel: Thêm mới ${insertedCount}, cập nhật ${updatedCount}, bỏ qua ${skippedCount}, lỗi ${errors.length}.`,
+    });
   })
 );
 

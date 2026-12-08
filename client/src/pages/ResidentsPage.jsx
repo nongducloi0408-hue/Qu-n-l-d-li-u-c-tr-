@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowUpDown, Download, Edit3, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { ArrowUpDown, Download, Edit3, FileSpreadsheet, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { apiRequest, downloadCsv } from '../api/client.js';
+import { downloadExcelTemplate } from '../utils/excelImport.js';
 import Modal from '../components/Modal.jsx';
 import DateInput from '../components/DateInput.jsx';
 import {
@@ -30,6 +31,7 @@ export default function ResidentsPage({
   onFiltersChange,
   onOpenResident,
   onAddResident,
+  onOpenExcelImport,
   onMutated,
 }) {
   const [data, setData] = useState({ items: [], total: 0, page: 1, totalPages: 1 });
@@ -199,6 +201,23 @@ export default function ResidentsPage({
         </div>
 
         <div className="header-actions">
+          {hasPerm(user, 'create') ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => downloadExcelTemplate(areas)}
+                title="Tải file Excel mẫu gồm sheet Công dân VN, Người nước ngoài và Danh mục tham chiếu"
+              >
+                <Download size={16} /> Tải file Excel mẫu
+              </button>
+              {onOpenExcelImport ? (
+                <button type="button" className="btn btn-secondary" onClick={onOpenExcelImport}>
+                  <FileSpreadsheet size={16} /> Nhập từ Excel
+                </button>
+              ) : null}
+            </>
+          ) : null}
           {hasPerm(user, 'export') ? (
             <button type="button" className="btn btn-secondary" onClick={handleExport} disabled={exporting}>
               <Download size={16} /> {exporting ? 'Đang xuất...' : 'Xuất CSV'}
