@@ -14,10 +14,6 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../api/client.js';
 import {
-  MAPPABLE_AREA_FIELD_DEFS,
-  MAPPABLE_CSLT_FIELD_DEFS,
-  MAPPABLE_FIELD_DEFS,
-  autoMapColumns,
   cleanSpaces,
   detectSheetKind,
   downloadAreasExcelTemplate,
@@ -26,12 +22,18 @@ import {
   exportAreasErrorRowsToExcel,
   exportCsltErrorRowsToExcel,
   exportErrorRowsToExcel,
+  MAPPABLE_AREA_FIELD_DEFS,
+  MAPPABLE_CSLT_FIELD_DEFS,
+  MAPPABLE_FIELD_DEFS,
+  autoMapColumns,
+  normalizeExcelDate,
   readWorkbookInfo,
   stripVietnameseAccents,
   validateAndBuildAccommodationPreviewRows,
   validateAndBuildAreaPreviewRows,
   validateAndBuildPreviewRows,
 } from '../utils/excelImport.js';
+import { normalizeDocNumberKey, normalizeNationalityDisplay } from '../utils/normalization.js';
 import { formatDate, getEditableAreas, hasPerm } from '../utils/format.js';
 
 const PREVIEW_PAGE_SIZE = 50;
@@ -68,7 +70,8 @@ export default function ExcelImportPage({
   const [duplicatesMap, setDuplicatesMap] = useState({});
   const [checkingDups, setCheckingDups] = useState(false);
   const [duplicateMode, setDuplicateMode] = useState('skip'); // 'skip' | 'overwrite'
-  const [statusFilter, setStatusFilter] = useState('ALL'); // ALL | valid | duplicate | error
+  const [allowSuspectedDuplicates, setAllowSuspectedDuplicates] = useState(false);
+  const [statusFilter, setStatusFilter] = useState('ALL'); // ALL | valid | duplicate | suspected_duplicate | error
   const [subjectFilter, setSubjectFilter] = useState('ALL'); // ALL | vietnamese | foreigner
   const [previewPage, setPreviewPage] = useState(1);
 
@@ -247,22 +250,41 @@ export default function ExcelImportPage({
     }
 
     const idColIdx = columnMapping.id_number;
-    if (idColIdx === undefined || idColIdx < 0) {
+    const nameColIdx = columnMapping.full_name;
+    const dobColIdx = columnMapping.dob;
+    const natColIdx = columnMapping.nationality;
+    if (
+      (idColIdx === undefined || idColIdx < 0) &&
+      (nameColIdx === undefined || nameColIdx < 0)
+    ) {
       setDuplicatesMap({});
       return undefined;
     }
 
     const rawIds = new Set();
+    const items = [];
     for (const r of currentSheet.rows) {
-      const id = String(r.cells?.[idColIdx] ?? '').trim().replace(/\s+/g, '').toUpperCase();
-      if (!id) continue;
-      rawIds.add(id);
-      if (/^\d{11}$/.test(id)) {
-        rawIds.add(`0${id}`);
+      const id =
+        idColIdx >= 0
+          ? normalizeDocNumberKey(r.cells?.[idColIdx] ?? '')
+          : '';
+      if (id) {
+        rawIds.add(id);
+        if (/^\d{11}$/.test(id)) {
+          rawIds.add(`0${id}`);
+        }
+      }
+      const fullName = nameColIdx >= 0 ? cleanSpaces(r.cells?.[nameColIdx]) : '';
+      const dobRaw = dobColIdx >= 0 ? r.cells?.[dobColIdx] : '';
+      const dobIso = normalizeExcelDate(dobRaw)?.iso || '';
+      const natRaw = natColIdx >= 0 ? cleanSpaces(r.cells?.[natColIdx]) : '';
+      const nat = natRaw ? normalizeNationalityDisplay(natRaw) : /^\d{11,12}$/.test(id) ? 'Việt Nam' : '';
+      if (fullName && dobIso && nat) {
+        items.push({ id_number: id, full_name: fullName, dob: dobIso, nationality: nat });
       }
     }
 
-    if (rawIds.size === 0) {
+    if (rawIds.size === 0 && items.length === 0) {
       setDuplicatesMap({});
       return undefined;
     }
@@ -270,10 +292,15 @@ export default function ExcelImportPage({
     setCheckingDups(true);
     apiRequest('/residents/check-duplicates', {
       method: 'POST',
-      body: { idNumbers: Array.from(rawIds) },
+      body: { idNumbers: Array.from(rawIds), items },
     })
       .then((res) => {
-        if (active) setDuplicatesMap(res?.duplicates || {});
+        if (active) {
+          setDuplicatesMap({
+            exactByDocKey: res?.exactByDocKey || res?.duplicates || {},
+            suspectedByPersonKey: res?.suspectedByPersonKey || {},
+          });
+        }
       })
       .catch(() => {
         if (active) setDuplicatesMap({});
@@ -285,7 +312,17 @@ export default function ExcelImportPage({
     return () => {
       active = false;
     };
-  }, [currentSheet, columnMapping.id_number, columnMapping.name, columnMapping.address, importKind, canManageAreas]);
+  }, [
+    currentSheet,
+    columnMapping.id_number,
+    columnMapping.full_name,
+    columnMapping.dob,
+    columnMapping.nationality,
+    columnMapping.name,
+    columnMapping.address,
+    importKind,
+    canManageAreas,
+  ]);
 
   const previewRows = useMemo(() => {
     if (!currentSheet) return [];
@@ -321,6 +358,7 @@ export default function ExcelImportPage({
   const stats = useMemo(() => {
     let valid = 0;
     let duplicate = 0;
+    let suspectedDuplicate = 0;
     let errorCount = 0;
     let vietnamese = 0;
     let foreigner = 0;
@@ -342,12 +380,14 @@ export default function ExcelImportPage({
 
       if (r.status === 'valid') valid++;
       else if (r.status === 'duplicate') duplicate++;
+      else if (r.status === 'suspected_duplicate') suspectedDuplicate++;
       else errorCount++;
     }
     return {
       total: previewRows.length,
       valid,
       duplicate,
+      suspectedDuplicate,
       error: errorCount,
       vietnamese,
       foreigner,
@@ -378,12 +418,18 @@ export default function ExcelImportPage({
   const readyToImportRows = useMemo(() => {
     return previewRows.filter((r) => {
       if (r.status === 'valid') return true;
+      if (r.status === 'suspected_duplicate' && allowSuspectedDuplicates && r.duplicateInfo?.source === 'db') {
+        return true;
+      }
+      if (r.status === 'suspected_duplicate' && allowSuspectedDuplicates && r.duplicateInfo?.source === 'file') {
+        return true;
+      }
       if (r.status === 'duplicate' && duplicateMode === 'overwrite' && r.duplicateInfo?.source === 'db') {
         return Boolean(r.duplicateInfo.canOverwrite);
       }
       return false;
     });
-  }, [previewRows, duplicateMode]);
+  }, [previewRows, duplicateMode, allowSuspectedDuplicates]);
 
   const handleConfirmImport = async () => {
     if (readyToImportRows.length === 0) {
@@ -427,6 +473,7 @@ export default function ExcelImportPage({
           body: {
             rows: slice,
             duplicateMode,
+            allowSuspectedDuplicates: importKind === 'residents' ? allowSuspectedDuplicates : undefined,
             defaultAreaId: defaultAreaId ? Number(defaultAreaId) : null,
             autoCreateAreas,
             autoCreateAccommodations: importKind === 'residents' ? autoCreateAccommodations : undefined,
@@ -485,12 +532,23 @@ export default function ExcelImportPage({
           .catch(() => {});
       } else {
         const idList = payloadRows.map((r) => r.id_number).filter(Boolean);
-        if (idList.length > 0) {
+        const itemList = payloadRows.map((r) => ({
+          id_number: r.id_number,
+          full_name: r.full_name,
+          dob: r.dob,
+          nationality: r.nationality,
+        }));
+        if (idList.length > 0 || itemList.length > 0) {
           apiRequest('/residents/check-duplicates', {
             method: 'POST',
-            body: { idNumbers: idList },
+            body: { idNumbers: idList, items: itemList },
           })
-            .then((dupRes) => setDuplicatesMap(dupRes?.duplicates || {}))
+            .then((dupRes) =>
+              setDuplicatesMap({
+                exactByDocKey: dupRes?.exactByDocKey || dupRes?.duplicates || {},
+                suspectedByPersonKey: dupRes?.suspectedByPersonKey || {},
+              })
+            )
             .catch(() => {});
         }
       }
@@ -865,25 +923,47 @@ export default function ExcelImportPage({
                     </label>
 
                     {importKind === 'residents' ? (
-                      <label
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 8,
-                          fontSize: 13,
-                          fontWeight: 600,
-                          color: canCreate ? '#1b5e20' : '#647868',
-                          cursor: canCreate ? 'pointer' : 'not-allowed',
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={autoCreateAccommodations}
-                          disabled={!canCreate}
-                          onChange={(e) => setAutoCreateAccommodations(e.target.checked)}
-                        />
-                        Tự động tạo &amp; liên kết Hộ / Cơ sở lưu trú mới nếu chưa có
-                      </label>
+                      <>
+                        <label
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            fontSize: 13,
+                            fontWeight: 600,
+                            color: canCreate ? '#1b5e20' : '#647868',
+                            cursor: canCreate ? 'pointer' : 'not-allowed',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={autoCreateAccommodations}
+                            disabled={!canCreate}
+                            onChange={(e) => setAutoCreateAccommodations(e.target.checked)}
+                          />
+                          Tự động tạo &amp; liên kết Hộ / Cơ sở lưu trú mới nếu chưa có
+                        </label>
+                        {stats.suspectedDuplicate > 0 ? (
+                          <label
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              fontSize: 13,
+                              fontWeight: 600,
+                              color: '#9a5b00',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={allowSuspectedDuplicates}
+                              onChange={(e) => setAllowSuspectedDuplicates(e.target.checked)}
+                            />
+                            Cho phép nhập các dòng &quot;Nghi ngờ trùng&quot; ({stats.suspectedDuplicate} dòng — trường hợp đổi hộ chiếu)
+                          </label>
+                        ) : null}
+                      </>
                     ) : null}
                   </div>
 
@@ -971,10 +1051,22 @@ export default function ExcelImportPage({
                 ? 'Trùng Tên địa bàn'
                 : importKind === 'accommodations'
                 ? 'Trùng Cơ sở + Địa chỉ'
-                : 'Trùng CCCD/Hộ chiếu'}
+                : 'Trùng chính xác (CCCD/HC)'}
               : {stats.duplicate}
               {checkingDups ? ' (đang kiểm tra...)' : ''}
             </button>
+            {importKind === 'residents' ? (
+              <button
+                type="button"
+                className={`tab-pill excel-pill-dup ${statusFilter === 'suspected_duplicate' ? 'active' : ''}`}
+                onClick={() => {
+                  setStatusFilter('suspected_duplicate');
+                  setPreviewPage(1);
+                }}
+              >
+                <AlertTriangle size={14} /> Nghi ngờ trùng (Tên+NS+QT): {stats.suspectedDuplicate}
+              </button>
+            ) : null}
             <button
               type="button"
               className={`tab-pill excel-pill-error ${statusFilter === 'error' ? 'active' : ''}`}
@@ -1249,7 +1341,7 @@ export default function ExcelImportPage({
                       const rowClass =
                         item.status === 'valid'
                           ? 'excel-row-valid'
-                          : item.status === 'duplicate'
+                          : item.status === 'duplicate' || item.status === 'suspected_duplicate'
                           ? 'excel-row-dup'
                           : 'excel-row-error';
 
@@ -1270,16 +1362,30 @@ export default function ExcelImportPage({
 
                               {item.status === 'valid' ? (
                                 <span className="badge badge-valid">Hợp lệ</span>
-                              ) : item.status === 'duplicate' ? (
+                              ) : item.status === 'suspected_duplicate' ? (
                                 <div>
                                   <span className="badge badge-warning">
                                     {item.duplicateInfo?.source === 'file'
-                                      ? `Trùng dòng #${item.duplicateInfo.firstRowNumber}`
+                                      ? `Nghi ngờ trùng dòng #${item.duplicateInfo.firstRowNumber}`
+                                      : allowSuspectedDuplicates
+                                      ? 'Nghi ngờ trùng CSDL — Sẽ nhập mới'
+                                      : 'Nghi ngờ trùng CSDL — Tạm bỏ qua'}
+                                  </span>
+                                  <div className="table-sub" style={{ color: '#8a4b00', marginTop: 2 }}>
+                                    {item.duplicateInfo?.reason}
+                                    {item.duplicateInfo?.area_name ? ` (${item.duplicateInfo.area_name})` : ''}
+                                  </div>
+                                </div>
+                              ) : item.status === 'duplicate' ? (
+                                <div>
+                                  <span className="badge badge-danger">
+                                    {item.duplicateInfo?.source === 'file'
+                                      ? `Trùng chính xác dòng #${item.duplicateInfo.firstRowNumber}`
                                       : duplicateMode === 'overwrite'
                                       ? item.duplicateInfo?.canOverwrite
-                                        ? 'Trùng — Cập nhật đè'
-                                        : 'Trùng — Ngoài địa bàn'
-                                      : 'Trùng — Sẽ bỏ qua'}
+                                        ? 'Trùng chính xác — Cập nhật đè'
+                                        : 'Trùng chính xác — Ngoài địa bàn'
+                                      : 'Trùng chính xác — Sẽ bỏ qua'}
                                   </span>
                                   {item.duplicateInfo?.full_name ? (
                                     <div className="table-sub">

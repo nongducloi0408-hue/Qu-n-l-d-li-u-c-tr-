@@ -1,6 +1,12 @@
 import bcrypt from 'bcryptjs';
 import { closeDb, execute, queryOne, runTransaction } from './adapter.js';
 import { createSchema, dropAllTables } from './schema.js';
+import {
+  normalizeDocNumberKey,
+  normalizeNameKey,
+  normalizeNationalityKey,
+  normalizeTextKey,
+} from '../utils/normalization.js';
 import { getNowTimestamp, inferForeignerCategory } from '../utils/status.js';
 
 function offsetDays(days) {
@@ -288,8 +294,8 @@ export async function seedDatabase({ reset = false } = {}) {
         `INSERT INTO households (
           code, name, type, head_name, head_phone, area_id, address, capacity,
           has_children, children_count, children_json,
-          notes, created_by, updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          notes, name_norm, address_norm, created_by, updated_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           h.code,
           h.name,
@@ -303,6 +309,8 @@ export async function seedDatabase({ reset = false } = {}) {
           hasChildren ? childrenList.length : 0,
           JSON.stringify(childrenList),
           h.notes,
+          normalizeTextKey(h.name),
+          normalizeTextKey(h.address),
           adminId,
           adminId,
           now,
@@ -615,6 +623,7 @@ export async function seedDatabase({ reset = false } = {}) {
     const residentIds = [];
     for (const r of residentsData) {
       const hh = householdMap[r.hh];
+      const natVal = r.subject_type === 'foreigner' ? r.nationality : 'Việt Nam';
       const res = await execute(
         `INSERT INTO residents (
           subject_type, household_id, full_name, dob, gender, id_type, id_number, phone,
@@ -623,8 +632,9 @@ export async function seedDatabase({ reset = false } = {}) {
           nationality, passport_expiry_date, visa_type, visa_number, visa_expiry_date,
           entry_date, entry_port, sponsor_name, sponsor_phone, declaration_status,
           job_position, workplace, workplace_address, work_permit_status, foreigner_category,
+          id_number_norm, full_name_norm, nationality_norm,
           created_by, updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           r.subject_type,
           hh.id,
@@ -646,7 +656,7 @@ export async function seedDatabase({ reset = false } = {}) {
           r.occupation || '',
           r.relationship || 'Thành viên',
           r.stay_reason || '',
-          r.subject_type === 'foreigner' ? r.nationality : 'Việt Nam',
+          natVal,
           r.passport_expiry_date || null,
           r.visa_type || '',
           r.visa_number || '',
@@ -661,6 +671,9 @@ export async function seedDatabase({ reset = false } = {}) {
           r.workplace_address || '',
           r.work_permit_status || '',
           r.subject_type === 'foreigner' ? r.foreigner_category || inferForeignerCategory(r) : '',
+          normalizeDocNumberKey(r.id_number),
+          normalizeNameKey(r.full_name),
+          normalizeNationalityKey(natVal),
           adminId,
           adminId,
           now,

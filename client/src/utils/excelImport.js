@@ -11,6 +11,16 @@ import {
   getTodayIso,
 } from './format.js';
 
+import {
+  cleanSpaces as cleanNormSpaces,
+  makePersonCompositeKey,
+  normalizeDocNumberKey,
+  normalizeGenderDisplay,
+  normalizeNationalityDisplay,
+  normalizeTextKey,
+} from './normalization.js';
+import { validateHouseholdRecord, validateResidentRecord } from './validation.js';
+
 const fallbackKey = 'default';
 const XLSX = XLSXNamespace?.read ? XLSXNamespace : XLSXNamespace[fallbackKey] || XLSXNamespace;
 
@@ -493,13 +503,7 @@ function normalizeGenderValue(rawVal) {
 }
 
 function normalizeNationalityInput(rawVal) {
-  const cleaned = cleanSpaces(rawVal);
-  if (!cleaned) return '';
-  const upper = cleaned.toUpperCase();
-  if (ICAO_COUNTRY_VI[upper]) return ICAO_COUNTRY_VI[upper];
-  const noAccentUpper = stripVietnameseAccents(cleaned).toUpperCase();
-  if (ICAO_COUNTRY_VI[noAccentUpper]) return ICAO_COUNTRY_VI[noAccentUpper];
-  return cleaned;
+  return normalizeNationalityDisplay(rawVal);
 }
 
 export function detectRowSubjectAndId(rawNationality, rawIdNumber) {
@@ -1150,19 +1154,40 @@ export function validateAndBuildAccommodationPreviewRows({
     }
 
     const rawDupKey = `${cleanSpaces(name).toLowerCase()}||${cleanSpaces(address).toLowerCase()}`;
+    const normDupKey = `${normalizeTextKey(name)}||${normalizeTextKey(address)}`;
     let duplicateInfo = null;
     if (name && address) {
-      const dbMatch = duplicatesMap[rawDupKey];
+      const dbMatch = duplicatesMap[normDupKey] || duplicatesMap[rawDupKey];
       if (dbMatch) {
-        duplicateInfo = { source: 'db', ...dbMatch };
-      } else if (seenInFile.has(rawDupKey)) {
+        duplicateInfo = { source: 'db', matchLevel: 'exact', ...dbMatch };
+      } else if (seenInFile.has(normDupKey)) {
         duplicateInfo = {
           source: 'file',
-          firstRowNumber: seenInFile.get(rawDupKey),
+          matchLevel: 'exact',
+          firstRowNumber: seenInFile.get(normDupKey),
           canOverwrite: false,
         };
       } else {
-        seenInFile.set(rawDupKey, item.excelRowNumber);
+        seenInFile.set(normDupKey, item.excelRowNumber);
+      }
+    }
+
+    const hhVal = validateHouseholdRecord(
+      {
+        name,
+        address,
+        head_phone: phoneParsed.value,
+        registered_date: regParsed.iso || '',
+        locked_date: lockParsed.iso || '',
+        area_id: matchedArea ? matchedArea.id : null,
+      },
+      { skipAreaCheck: true }
+    );
+    for (const iss of hhVal.issues) {
+      if (iss.severity === 'error' && !cellErrors[iss.field]) {
+        cellErrors[iss.field] = iss.message;
+      } else if (iss.severity === 'warning') {
+        warnings.push(iss.message);
       }
     }
 
@@ -1229,7 +1254,11 @@ export function validateAndBuildPreviewRows({
     }
   }
 
+  const exactByDocKey = duplicatesMap?.exactByDocKey || duplicatesMap || {};
+  const suspectedByPersonKey = duplicatesMap?.suspectedByPersonKey || {};
+
   const seenIdInFile = new Map();
+  const seenPersonInFile = new Map();
   const previewRows = [];
 
   for (const item of rawRows) {
@@ -1263,11 +1292,15 @@ export function validateAndBuildPreviewRows({
     }
 
     const gender = normalizeGenderValue(getCell('gender'));
+    const rawNatCell = cleanNormSpaces(getCell('nationality'));
     const detected = detectRowSubjectAndId(getCell('nationality'), getCell('id_number'));
     const subjectType = detected.subjectType;
     if (detected.natError) cellErrors.nationality = detected.natError;
     if (detected.idError) cellErrors.id_number = detected.idError;
     if (detected.warning) warnings.push(detected.warning);
+    if (rawNatCell && detected.nationality && rawNatCell !== detected.nationality) {
+      warnings.push(`Chuẩn hóa quốc tịch: "${rawNatCell}" → "${detected.nationality}"`);
+    }
 
     const regParsed = normalizeExcelDate(getCell('registration_date'));
     if (!regParsed.valid) {
@@ -1425,26 +1458,99 @@ export function validateAndBuildPreviewRows({
       notes,
     };
 
+    const sharedVal = validateResidentRecord(
+      {
+        ...record,
+        area_id: areaMatch.area?.id || (areaMatch.matchedBy === 'will_create' ? 'AUTO' : null),
+      },
+      {
+        skipAreaCheck: Boolean(areaMatch.area),
+        skipAddressCheck: Boolean(fullAddress),
+      }
+    );
+    for (const iss of sharedVal.issues) {
+      if (iss.severity === 'error') {
+        if (!cellErrors[iss.field]) {
+          cellErrors[iss.field] = iss.message;
+        } else if (!cellErrors[iss.field].includes(iss.message)) {
+          cellErrors[iss.field] = `${cellErrors[iss.field]}; ${iss.message}`;
+        }
+      } else if (!warnings.includes(iss.message)) {
+        warnings.push(iss.message);
+      }
+    }
+
+    const docKey = normalizeDocNumberKey(detected.idNumber);
+    const personKey = makePersonCompositeKey(fullName, dobParsed.iso, detected.nationality);
+
     let duplicateInfo = null;
-    if (detected.idNumber) {
-      if (duplicatesMap[detected.idNumber]) {
+    if (docKey) {
+      const dbExact = exactByDocKey[docKey] || exactByDocKey[detected.idNumber];
+      if (dbExact) {
         duplicateInfo = {
           source: 'db',
-          ...duplicatesMap[detected.idNumber],
+          matchLevel: 'exact',
+          reason: 'Trùng Số hộ chiếu / CCCD với hồ sơ trong CSDL',
+          ...dbExact,
         };
-      } else if (seenIdInFile.has(detected.idNumber)) {
+      } else if (seenIdInFile.has(docKey)) {
         duplicateInfo = {
           source: 'file',
-          firstRowNumber: seenIdInFile.get(detected.idNumber),
+          matchLevel: 'exact',
+          reason: 'Trùng Số hộ chiếu / CCCD giữa các dòng trong file Excel',
+          firstRowNumber: seenIdInFile.get(docKey),
           canOverwrite: false,
         };
       } else {
-        seenIdInFile.set(detected.idNumber, item.excelRowNumber);
+        seenIdInFile.set(docKey, item.excelRowNumber);
+      }
+    }
+
+    if (!duplicateInfo && personKey) {
+      const dbSuspectedList = Array.isArray(suspectedByPersonKey[personKey])
+        ? suspectedByPersonKey[personKey].filter(
+            (m) => (m.id_number_norm || normalizeDocNumberKey(m.id_number)) !== docKey
+          )
+        : [];
+      if (dbSuspectedList.length > 0) {
+        const firstDb = dbSuspectedList[0];
+        duplicateInfo = {
+          source: 'db',
+          matchLevel: 'suspected',
+          reason: `Nghi ngờ trùng (cùng Họ tên + Ngày sinh + Quốc tịch, khác số giấy tờ: ${firstDb.id_number})`,
+          matches: dbSuspectedList,
+          ...firstDb,
+          canOverwrite: false,
+        };
+      } else if (seenPersonInFile.has(personKey)) {
+        const prevRow = seenPersonInFile.get(personKey);
+        if (prevRow.docKey !== docKey) {
+          duplicateInfo = {
+            source: 'file',
+            matchLevel: 'suspected',
+            reason: `Nghi ngờ trùng dòng #${prevRow.rowNumber} trong file (cùng Họ tên + Ngày sinh + Quốc tịch, khác số giấy tờ: ${prevRow.idNumber})`,
+            firstRowNumber: prevRow.rowNumber,
+            firstIdNumber: prevRow.idNumber,
+            canOverwrite: false,
+          };
+        }
+      } else {
+        seenPersonInFile.set(personKey, {
+          rowNumber: item.excelRowNumber,
+          docKey,
+          idNumber: detected.idNumber,
+        });
       }
     }
 
     const hasErrors = Object.keys(cellErrors).length > 0;
-    const status = hasErrors ? 'error' : duplicateInfo ? 'duplicate' : 'valid';
+    const status = hasErrors
+      ? 'error'
+      : duplicateInfo
+      ? duplicateInfo.matchLevel === 'suspected'
+        ? 'suspected_duplicate'
+        : 'duplicate'
+      : 'valid';
 
     previewRows.push({
       rowNumber: item.excelRowNumber,
@@ -1831,4 +1937,95 @@ export function exportAreasErrorRowsToExcel(errorRows = []) {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Dong_Loi_Dia_Ban');
   XLSX.writeFile(wb, 'dong-loi-nhap-excel-dia-ban.xlsx', { cellStyles: true });
+}
+
+export function exportResidentsToXlsx(rows = [], filename = 'danh-sach-nhan-khau.xlsx') {
+  const headers = [
+    'STT',
+    'Đối tượng',
+    'Họ và tên',
+    'Ngày sinh',
+    'Giới tính',
+    'Quốc tịch',
+    'Loại giấy tờ',
+    'Số CCCD / Hộ chiếu',
+    'Số điện thoại',
+    'Khu vực địa bàn',
+    'Hộ / Cơ sở lưu trú',
+    'Địa chỉ cư trú',
+    'Loại cư trú',
+    'Trạng thái cư trú',
+    'Ngày đến / ĐK',
+    'Ngày hết hạn tạm trú',
+    'Diện NNN',
+    'Loại giấy tờ NNN',
+    'Ký hiệu thị thực',
+    'Số thị thực / TRC',
+    'Hạn thị thực / TRC',
+    'Số ngày cư trú (NNN)',
+    'Tình trạng hạn',
+    'Cảnh báo / Lỗi rà soát',
+  ];
+
+  const dataRows = (rows || []).map((r, idx) => [
+    idx + 1,
+    r.subject_type === 'foreigner' ? 'Người nước ngoài' : 'Công dân Việt Nam',
+    r.full_name || '',
+    r.dob ? formatDate(r.dob) : '',
+    r.gender || '',
+    r.nationality_display || r.nationality || '',
+    r.id_type || '',
+    r.id_number || '',
+    r.phone || '',
+    r.area || r.area_name || '',
+    r.household_name || r.accommodation_name || '',
+    r.address || '',
+    r.residence_type || '',
+    r.residence_status || '',
+    r.registration_date ? formatDate(r.registration_date) : '',
+    r.expiry_date ? formatDate(r.expiry_date) : '',
+    r.foreigner_category || '',
+    r.entry_doc_type || '',
+    r.visa_symbol || '',
+    r.visa_number || '',
+    r.visa_expiry_date ? formatDate(r.visa_expiry_date) : '',
+    r.subject_type === 'foreigner' && r.stay_duration_days !== null && r.stay_duration_days !== undefined
+      ? r.stay_duration_days
+      : '',
+    r.validity_label || '',
+    (r.validation_issues || []).map((i) => i.message).join(' | '),
+  ]);
+
+  const ws = XLSX.utils.aoa_to_sheet([headers, ...dataRows]);
+  ws['!cols'] = [
+    { wch: 6 },
+    { wch: 18 },
+    { wch: 24 },
+    { wch: 13 },
+    { wch: 10 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 15 },
+    { wch: 20 },
+    { wch: 26 },
+    { wch: 30 },
+    { wch: 13 },
+    { wch: 15 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 24 },
+    { wch: 40 },
+  ];
+  applyTextFormatToColumns(ws, [7, 8], dataRows.length + 1);
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Danh_Sach_Nhan_Khau');
+  XLSX.writeFile(wb, filename, { cellStyles: true });
 }

@@ -1,9 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowUpDown, Download, Edit3, FileSpreadsheet, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  GitMerge,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
 import { apiRequest, downloadCsv } from '../api/client.js';
-import { downloadExcelTemplate } from '../utils/excelImport.js';
+import { downloadExcelTemplate, exportResidentsToXlsx } from '../utils/excelImport.js';
 import Modal from '../components/Modal.jsx';
 import DateInput from '../components/DateInput.jsx';
+import NationalityFilterSelect from '../components/NationalityFilterSelect.jsx';
+import DuplicateScanModal from '../components/DuplicateScanModal.jsx';
 import {
   DECLARATION_STATUSES,
   ENTRY_DOC_TYPES,
@@ -30,14 +42,25 @@ export default function ResidentsPage({
   filters,
   onFiltersChange,
   onOpenResident,
+  onEditResident,
   onAddResident,
   onOpenExcelImport,
   onMutated,
 }) {
-  const [data, setData] = useState({ items: [], total: 0, page: 1, totalPages: 1 });
+  const [data, setData] = useState({
+    items: [],
+    total: 0,
+    page: 1,
+    totalPages: 1,
+    validationCounts: { allIssues: 0, errorOnly: 0, warningOnly: 0 },
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [exportingXlsx, setExportingXlsx] = useState(false);
+  const [nationalityOptions, setNationalityOptions] = useState({ items: [], total: 0 });
+  const [natLoading, setNatLoading] = useState(false);
+  const [dupScanOpen, setDupScanOpen] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState([]);
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
@@ -76,6 +99,33 @@ export default function ResidentsPage({
     fetchResidents();
   }, [fetchResidents, syncVersion]);
 
+  useEffect(() => {
+    let active = true;
+    if (filters.subject_type === 'vietnamese') {
+      setNationalityOptions({ items: [], total: 0 });
+      return undefined;
+    }
+    setNatLoading(true);
+    apiRequest('/residents/nationalities', {
+      params: {
+        subject_type: filters.subject_type === 'ALL' ? 'foreigner' : filters.subject_type,
+        area_id: filters.area_id || 'ALL',
+      },
+    })
+      .then((res) => {
+        if (active) setNationalityOptions({ items: res?.items || [], total: res?.total || 0 });
+      })
+      .catch(() => {
+        if (active) setNationalityOptions({ items: [], total: 0 });
+      })
+      .finally(() => {
+        if (active) setNatLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [filters.subject_type, filters.area_id, syncVersion]);
+
   const updateFilter = (patch) => {
     onFiltersChange((prev) => ({
       ...prev,
@@ -94,6 +144,9 @@ export default function ResidentsPage({
     onFiltersChange({
       search: '',
       subject_type: 'ALL',
+      nationality: 'ALL',
+      gender: 'ALL',
+      household_id: 'ALL',
       foreigner_category: 'ALL',
       visa_symbol: 'ALL',
       entry_doc_type: 'ALL',
@@ -102,6 +155,7 @@ export default function ResidentsPage({
       residence_status: 'ALL',
       area_id: 'ALL',
       validity_status: 'ALL',
+      validation_filter: 'ALL',
       stay_duration_group: 'ALL',
       min_days: '',
       stay_60_plus: false,
@@ -122,6 +176,21 @@ export default function ResidentsPage({
       setError(err.message);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    setExportingXlsx(true);
+    setError('');
+    try {
+      const res = await apiRequest('/residents/export', {
+        params: { ...filters, format: 'json' },
+      });
+      exportResidentsToXlsx(res?.items || [], 'danh-sach-nhan-khau-loc.xlsx');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setExportingXlsx(false);
     }
   };
 
@@ -221,10 +290,28 @@ export default function ResidentsPage({
             </>
           ) : null}
           {hasPerm(user, 'export') ? (
-            <button type="button" className="btn btn-secondary" onClick={handleExport} disabled={exporting}>
-              <Download size={16} /> {exporting ? 'Đang xuất...' : 'Xuất CSV'}
-            </button>
+            <>
+              <button type="button" className="btn btn-secondary" onClick={handleExport} disabled={exporting}>
+                <Download size={16} /> {exporting ? 'Đang xuất...' : 'Xuất CSV'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleExportXlsx}
+                disabled={exportingXlsx}
+              >
+                <FileSpreadsheet size={16} /> {exportingXlsx ? 'Đang xuất...' : 'Xuất Excel'}
+              </button>
+            </>
           ) : null}
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setDupScanOpen(true)}
+            title="Quét toàn bộ dữ liệu đã lưu để tìm và gộp/xóa hồ sơ trùng lặp"
+          >
+            <GitMerge size={16} /> Rà soát trùng lặp
+          </button>
           {hasPerm(user, 'create') ? (
             <>
               <button
@@ -288,6 +375,25 @@ export default function ResidentsPage({
           >
             Từ 60 ngày trở lên (≥ 60 ngày)
           </button>
+          <button
+            type="button"
+            className={`tab-pill ${filters.validation_filter && filters.validation_filter !== 'ALL' ? 'active' : ''}`}
+            style={
+              filters.validation_filter && filters.validation_filter !== 'ALL'
+                ? { background: '#b71c1c', color: '#fff', borderColor: '#b71c1c' }
+                : { borderColor: '#f5c2c2', color: '#b71c1c', background: '#fff8f8' }
+            }
+            onClick={() =>
+              updateFilter({
+                validation_filter:
+                  filters.validation_filter && filters.validation_filter !== 'ALL' ? 'ALL' : 'all_issues',
+              })
+            }
+            title="Lọc các hồ sơ có lỗi định dạng, logic thời gian, lệch hạn hoặc thiếu trường bắt buộc"
+          >
+            <AlertTriangle size={13} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+            Hồ sơ có lỗi / Cần rà soát ({data.validationCounts?.allIssues ?? 0})
+          </button>
         </div>
       </div>
 
@@ -304,6 +410,17 @@ export default function ResidentsPage({
 
         {currentSubject !== 'vietnamese' ? (
           <>
+            <div className="filter-group">
+              <label className="filter-label">Quốc tịch (NNN)</label>
+              <NationalityFilterSelect
+                value={filters.nationality || 'ALL'}
+                onChange={(val) => updateFilter({ nationality: val })}
+                options={nationalityOptions.items}
+                totalCount={nationalityOptions.total}
+                loading={natLoading}
+              />
+            </div>
+
             <div className="filter-group">
               <label className="filter-label">Diện NNN (Tầng 4)</label>
               <select
@@ -402,6 +519,36 @@ export default function ResidentsPage({
         ) : null}
 
         <div className="filter-group">
+          <label className="filter-label">Giới tính</label>
+          <select
+            className="select"
+            value={filters.gender || 'ALL'}
+            onChange={(e) => updateFilter({ gender: e.target.value })}
+          >
+            <option value="ALL">Tất cả</option>
+            <option value="Nam">Nam</option>
+            <option value="Nữ">Nữ</option>
+            <option value="Khác">Khác</option>
+          </select>
+        </div>
+
+        <div className="filter-group">
+          <label className="filter-label">Cơ sở lưu trú / Hộ</label>
+          <select
+            className="select"
+            value={filters.household_id || 'ALL'}
+            onChange={(e) => updateFilter({ household_id: e.target.value })}
+          >
+            <option value="ALL">Tất cả hộ / cơ sở</option>
+            {households.map((h) => (
+              <option key={h.id} value={String(h.id)}>
+                [{h.code}] {h.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="filter-group">
           <label className="filter-label">Loại cư trú</label>
           <select
             className="select"
@@ -487,6 +634,20 @@ export default function ResidentsPage({
             value={filters.child_nationality || ''}
             onChange={(e) => updateFilter({ child_nationality: e.target.value })}
           />
+        </div>
+
+        <div className="filter-group">
+          <label className="filter-label">Rà soát lỗi dữ liệu</label>
+          <select
+            className="select"
+            value={filters.validation_filter || 'ALL'}
+            onChange={(e) => updateFilter({ validation_filter: e.target.value })}
+          >
+            <option value="ALL">Tất cả hồ sơ</option>
+            <option value="all_issues">Có lỗi / Cần rà soát ({data.validationCounts?.allIssues ?? 0})</option>
+            <option value="error">Chỉ lỗi nghiêm trọng ({data.validationCounts?.errorOnly ?? 0})</option>
+            <option value="warning">Có cảnh báo lệch hạn ({data.validationCounts?.warningOnly ?? 0})</option>
+          </select>
         </div>
 
         <div style={{ alignSelf: 'flex-end' }}>
@@ -610,6 +771,32 @@ export default function ResidentsPage({
                         <div style={{ fontSize: 11.5, color: '#647868' }}>
                           {formatDate(r.dob)} ({r.age ?? '—'}t) • {r.gender} • {r.phone || 'Chưa có SĐT'}
                         </div>
+                        {r.has_validation_issues ? (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
+                            {(r.validation_issues || []).map((iss, idx) => (
+                              <span
+                                key={`${iss.code}-${idx}`}
+                                className={`badge ${iss.severity === 'error' ? 'badge-danger' : 'badge-warning'}`}
+                                style={{ fontSize: 10.5, whiteSpace: 'normal', textAlign: 'left' }}
+                              >
+                                {iss.severity === 'error' ? '✕' : '⚠'} {iss.message}
+                              </span>
+                            ))}
+                            {canEdit && onEditResident ? (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{ padding: '2px 7px', fontSize: 10.5 }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onEditResident(r);
+                                }}
+                              >
+                                <Edit3 size={11} /> Sửa ngay
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </td>
                       <td>
                         <span
@@ -752,7 +939,8 @@ export default function ResidentsPage({
 
         <div className="table-footer">
           <div style={{ fontSize: 12.5, color: '#546858' }}>
-            Hiển thị <strong>{data.items.length}</strong> / <strong>{data.total}</strong> nhân khẩu
+            Tổng kết quả khớp: <strong style={{ color: '#1B5E20' }}>{data.total}</strong> nhân khẩu (đang hiển thị{' '}
+            <strong>{data.items.length}</strong>)
           </div>
           <div className="pagination">
             <select
@@ -939,6 +1127,20 @@ export default function ResidentsPage({
             ) : null}
           </form>
         </Modal>
+      ) : null}
+
+      {dupScanOpen ? (
+        <DuplicateScanModal
+          mode="residents"
+          user={user}
+          areaId={filters.area_id || 'ALL'}
+          subjectType={filters.subject_type || 'ALL'}
+          onClose={() => setDupScanOpen(false)}
+          onResolved={() => {
+            fetchResidents();
+            if (onMutated) onMutated();
+          }}
+        />
       ) : null}
     </div>
   );

@@ -8,6 +8,16 @@ import { logAudit } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { extractForeignerDocsWithGemini } from '../utils/ocr.js';
 import {
+  cleanSpaces,
+  makePersonCompositeKey,
+  normalizeDocNumberKey,
+  normalizeGenderDisplay,
+  normalizeNameKey,
+  normalizeNationalityDisplay,
+  normalizeNationalityKey,
+} from '../utils/normalization.js';
+import { validateResidentRecord } from '../utils/validation.js';
+import {
   buildCsv,
   computeStoredStayFields,
   enrichResident,
@@ -113,6 +123,8 @@ async function queryFilteredResidents(user, query) {
     residence_type = '',
     residence_status = '',
     area_id = '',
+    nationality = '',
+    gender = '',
     validity_status = '',
     stay_duration_group = '',
     min_days = '',
@@ -121,6 +133,7 @@ async function queryFilteredResidents(user, query) {
     household_id = '',
     has_children = 'ALL',
     child_nationality = '',
+    validation_filter = 'ALL',
     sortBy = 'created_at',
     sortDir = 'desc',
   } = query;
@@ -153,9 +166,33 @@ async function queryFilteredResidents(user, query) {
     conditions.push('r.residence_status = ?');
     params.push(residence_status);
   }
-  if (household_id) {
+  if (household_id && household_id !== 'ALL') {
     conditions.push('r.household_id = ?');
     params.push(Number(household_id));
+  }
+  if (nationality && nationality !== 'ALL') {
+    if (nationality === 'CHUA_RO') {
+      conditions.push("(r.nationality IS NULL OR trim(r.nationality) = '')");
+    } else {
+      const natKey = normalizeNationalityKey(nationality);
+      if (natKey) {
+        conditions.push('r.nationality_norm = ?');
+        params.push(natKey);
+      }
+    }
+  }
+  if (gender && gender !== 'ALL') {
+    const gNorm = normalizeGenderDisplay(gender);
+    if (gNorm === 'Nam') {
+      conditions.push("lower(trim(r.gender)) IN ('nam', 'm', 'male')");
+    } else if (gNorm === 'Nữ') {
+      conditions.push("lower(trim(r.gender)) IN ('nữ', 'nu', 'f', 'female')");
+    } else if (gNorm === 'Khác') {
+      conditions.push("lower(trim(r.gender)) IN ('khác', 'khac', 'other')");
+    } else {
+      conditions.push('lower(trim(r.gender)) = ?');
+      params.push(String(gender).trim().toLowerCase());
+    }
   }
   const wantsStay60Plus =
     stay_60_plus === 'true' ||
@@ -256,6 +293,22 @@ async function queryFilteredResidents(user, query) {
     );
   }
 
+  const validationCounts = {
+    allIssues: items.filter((r) => r.has_validation_issues).length,
+    errorOnly: items.filter((r) => r.validation_error_count > 0).length,
+    warningOnly: items.filter((r) => r.validation_warning_count > 0).length,
+  };
+
+  if (validation_filter && validation_filter !== 'ALL') {
+    if (validation_filter === 'all_issues') {
+      items = items.filter((r) => r.has_validation_issues);
+    } else if (validation_filter === 'error') {
+      items = items.filter((r) => r.validation_error_count > 0);
+    } else if (validation_filter === 'warning') {
+      items = items.filter((r) => r.validation_warning_count > 0);
+    }
+  }
+
   const dir = String(sortDir).toLowerCase() === 'asc' ? 1 : -1;
   items.sort((a, b) => {
     let va = a[sortBy];
@@ -270,6 +323,9 @@ async function queryFilteredResidents(user, query) {
     } else if (sortBy === 'stay_duration_days') {
       va = va ?? -1;
       vb = vb ?? -1;
+    } else if (sortBy === 'validation_error_count') {
+      va = Number(a.validation_error_count || 0) * 100 + Number(a.validation_warning_count || 0);
+      vb = Number(b.validation_error_count || 0) * 100 + Number(b.validation_warning_count || 0);
     }
 
     if (va === null || va === undefined) va = '';
@@ -281,14 +337,579 @@ async function queryFilteredResidents(user, query) {
     return String(va).localeCompare(String(vb), 'vi') * dir;
   });
 
-  return items;
+  return { items, validationCounts };
 }
+
+router.get(
+  '/nationalities',
+  requirePermission('view'),
+  asyncHandler(async (req, res) => {
+    const {
+      subject_type = 'foreigner',
+      area_id = 'ALL',
+      exclude_departed = '',
+      foreigner_category = 'ALL',
+      residence_status = 'ALL',
+    } = req.query;
+
+    const areaFilter = buildAreaFilter(req.user, 'r.area_id');
+    const conditions = [areaFilter.clause];
+    const params = [...areaFilter.params];
+
+    if (subject_type && subject_type !== 'ALL') {
+      conditions.push('r.subject_type = ?');
+      params.push(subject_type);
+    }
+    if (area_id && area_id !== 'ALL') {
+      conditions.push('r.area_id = ?');
+      params.push(Number(area_id));
+    }
+    if (exclude_departed === '1' || exclude_departed === 'true') {
+      conditions.push("r.residence_status != 'Đã chuyển đi'");
+    }
+    if (foreigner_category && foreigner_category !== 'ALL') {
+      conditions.push('r.foreigner_category = ?');
+      params.push(foreigner_category);
+    }
+    if (residence_status && residence_status !== 'ALL') {
+      conditions.push('r.residence_status = ?');
+      params.push(residence_status);
+    }
+
+    const rawGroups = await queryAll(
+      `SELECT r.nationality, r.nationality_norm, COUNT(*) AS cnt
+       FROM residents r
+       WHERE ${conditions.join(' AND ')}
+       GROUP BY r.nationality_norm, r.nationality`,
+      params
+    );
+
+    const aggMap = new Map();
+    let total = 0;
+    let missingCount = 0;
+    for (const row of rawGroups) {
+      const cnt = Number(row.cnt || 0);
+      total += cnt;
+      const rawNat = cleanSpaces(row.nationality);
+      if (!rawNat) {
+        missingCount += cnt;
+        continue;
+      }
+      const key = row.nationality_norm || normalizeNationalityKey(rawNat);
+      const label = normalizeNationalityDisplay(rawNat) || rawNat;
+      const prev = aggMap.get(key);
+      if (prev) {
+        prev.count += cnt;
+        // Ưu tiên tên có dấu tiếng Việt đầy đủ
+        if (/[À-ỹ]/.test(label) && !/[À-ỹ]/.test(prev.label)) {
+          prev.label = label;
+        }
+      } else {
+        aggMap.set(key, { key, label, count: cnt });
+      }
+    }
+
+    const items = Array.from(aggMap.values()).sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.label.localeCompare(b.label, 'vi');
+    });
+
+    if (missingCount > 0) {
+      items.push({ key: 'CHUA_RO', label: 'Chưa rõ / Thiếu quốc tịch', count: missingCount });
+    }
+
+    res.json({ items, total });
+  })
+);
+
+router.get(
+  '/duplicates-scan',
+  requirePermission('view'),
+  asyncHandler(async (req, res) => {
+    const { area_id = 'ALL', subject_type = 'ALL' } = req.query;
+    const areaFilter = buildAreaFilter(req.user, 'r.area_id');
+    const conditions = [areaFilter.clause];
+    const params = [...areaFilter.params];
+
+    if (area_id && area_id !== 'ALL') {
+      conditions.push('r.area_id = ?');
+      params.push(Number(area_id));
+    }
+    if (subject_type && subject_type !== 'ALL') {
+      conditions.push('r.subject_type = ?');
+      params.push(subject_type);
+    }
+
+    const whereSql = conditions.join(' AND ');
+
+    // Truy vấn trực tiếp trên các cột khóa chuẩn hóa có Index để tối ưu tốc độ trên PostgreSQL
+    const dupDocRows = await queryAll(
+      `SELECT r.id_number_norm
+       FROM residents r
+       WHERE ${whereSql} AND r.id_number_norm IS NOT NULL AND r.id_number_norm != ''
+       GROUP BY r.id_number_norm
+       HAVING COUNT(*) > 1`,
+      params
+    );
+    const dupPersonRows = await queryAll(
+      `SELECT r.full_name_norm, r.dob, r.nationality_norm
+       FROM residents r
+       WHERE ${whereSql}
+         AND r.full_name_norm IS NOT NULL AND r.full_name_norm != ''
+         AND r.dob IS NOT NULL AND r.dob != ''
+         AND r.nationality_norm IS NOT NULL AND r.nationality_norm != ''
+       GROUP BY r.full_name_norm, r.dob, r.nationality_norm
+       HAVING COUNT(*) > 1`,
+      params
+    );
+
+    const dupDocKeys = new Set(dupDocRows.map((x) => x.id_number_norm));
+    const dupPersonKeys = new Set(
+      dupPersonRows.map((x) => `${x.full_name_norm}||${x.dob}||${x.nationality_norm}`)
+    );
+
+    if (dupDocKeys.size === 0 && dupPersonKeys.size === 0) {
+      return res.json({ groups: [], totalGroups: 0, exactGroups: 0, suspectedGroups: 0 });
+    }
+
+    // Chỉ tải các bản ghi nằm trong các cụm có khả năng trùng
+    const candidateConds = [];
+    const candidateParams = [...params];
+    if (dupDocKeys.size > 0) {
+      const docArr = Array.from(dupDocKeys);
+      const docPh = docArr.map(() => '?').join(', ');
+      candidateConds.push(`r.id_number_norm IN (${docPh})`);
+      candidateParams.push(...docArr);
+    }
+    if (dupPersonKeys.size > 0) {
+      const namesArr = Array.from(new Set(dupPersonRows.map((x) => x.full_name_norm)));
+      const namePh = namesArr.map(() => '?').join(', ');
+      candidateConds.push(`r.full_name_norm IN (${namePh})`);
+      candidateParams.push(...namesArr);
+    }
+
+    const rawCandidates = await queryAll(
+      `SELECT r.*, h.name AS household_name, h.code AS household_code, a.name AS area_name
+       FROM residents r
+       LEFT JOIN households h ON r.household_id = h.id
+       LEFT JOIN areas a ON r.area_id = a.id
+       WHERE ${whereSql} AND (${candidateConds.join(' OR ')})`,
+      candidateParams
+    );
+
+    const enrichedCandidates = rawCandidates.map((r) => enrichResident(r));
+    const byId = new Map(enrichedCandidates.map((r) => [r.id, r]));
+
+    // Gom cụm bằng Union-Find để hợp nhất các liên kết trùng chính xác & nghi ngờ trùng
+    const parent = new Map(enrichedCandidates.map((r) => [r.id, r.id]));
+    const find = (x) => {
+      let p = parent.get(x);
+      while (p !== parent.get(p)) {
+        p = parent.get(p);
+      }
+      let cur = x;
+      while (cur !== p) {
+        const nxt = parent.get(cur);
+        parent.set(cur, p);
+        cur = nxt;
+      }
+      return p;
+    };
+    const union = (a, b) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent.set(rb, ra);
+    };
+
+    const byDocGroup = new Map();
+    const byPersonGroup = new Map();
+    for (const r of enrichedCandidates) {
+      if (r.id_number_norm && dupDocKeys.has(r.id_number_norm)) {
+        if (!byDocGroup.has(r.id_number_norm)) byDocGroup.set(r.id_number_norm, []);
+        byDocGroup.get(r.id_number_norm).push(r.id);
+      }
+      const pk = makePersonCompositeKey(r.full_name, r.dob, r.nationality);
+      if (pk && dupPersonKeys.has(pk)) {
+        if (!byPersonGroup.has(pk)) byPersonGroup.set(pk, []);
+        byPersonGroup.get(pk).push(r.id);
+      }
+    }
+
+    for (const ids of byDocGroup.values()) {
+      for (let i = 1; i < ids.length; i++) union(ids[0], ids[i]);
+    }
+    for (const ids of byPersonGroup.values()) {
+      for (let i = 1; i < ids.length; i++) union(ids[0], ids[i]);
+    }
+
+    const clusters = new Map();
+    for (const r of enrichedCandidates) {
+      const root = find(r.id);
+      if (!clusters.has(root)) clusters.set(root, []);
+      clusters.get(root).push(r);
+    }
+
+    const COMPARE_FIELDS = [
+      'full_name',
+      'dob',
+      'gender',
+      'nationality',
+      'id_number',
+      'phone',
+      'area_id',
+      'household_id',
+      'address',
+      'room_number',
+      'residence_type',
+      'residence_status',
+      'registration_date',
+      'expiry_date',
+      'entry_doc_type',
+      'visa_symbol',
+      'visa_number',
+      'visa_issue_date',
+      'visa_expiry_date',
+      'passport_expiry_date',
+      'entry_date',
+      'entry_port',
+      'workplace',
+      'occupation',
+      'sponsor_name',
+      'actual_departure_date',
+      'notes',
+    ];
+
+    const completenessScore = (rec) => {
+      let score = 0;
+      for (const f of COMPARE_FIELDS) {
+        const v = rec[f];
+        if (v !== null && v !== undefined && String(v).trim() !== '') score += 1;
+      }
+      score -= Number(rec.validation_error_count || 0) * 2;
+      return score;
+    };
+
+    const groups = [];
+    for (const list of clusters.values()) {
+      if (list.length < 2) continue;
+
+      const docCounts = new Map();
+      for (const item of list) {
+        if (item.id_number_norm) {
+          docCounts.set(item.id_number_norm, (docCounts.get(item.id_number_norm) || 0) + 1);
+        }
+      }
+      const hasExactDocDup = Array.from(docCounts.values()).some((c) => c > 1);
+      const matchLevel = hasExactDocDup ? 'exact' : 'suspected';
+
+      const sorted = [...list].sort((a, b) => {
+        const diff = completenessScore(b) - completenessScore(a);
+        if (diff !== 0) return diff;
+        return String(b.updated_at || '').localeCompare(String(a.updated_at || '')) || b.id - a.id;
+      });
+
+      const diffFields = [];
+      for (const f of COMPARE_FIELDS) {
+        const vals = new Set(sorted.map((rec) => String(rec[f] ?? '').trim()));
+        if (vals.size > 1) diffFields.push(f);
+      }
+
+      const first = sorted[0];
+      const matchReason = hasExactDocDup
+        ? `Trùng số giấy tờ chuẩn hóa (${first.id_number_norm})`
+        : `Trùng Họ tên + Ngày sinh (${formatDateVi(first.dob)}) + Quốc tịch (${first.nationality_display || first.nationality}) nhưng khác số giấy tờ`;
+
+      groups.push({
+        groupId: `${matchLevel}-${sorted.map((x) => x.id).join('-')}`,
+        matchLevel,
+        matchReason,
+        suggestedKeepId: sorted[0].id,
+        diffFields,
+        records: sorted.map((rec) => ({
+          ...rec,
+          canEdit: canAccessArea(req.user, rec.area_id),
+        })),
+      });
+    }
+
+    groups.sort((a, b) => {
+      if (a.matchLevel !== b.matchLevel) return a.matchLevel === 'exact' ? -1 : 1;
+      return b.records.length - a.records.length;
+    });
+
+    res.json({
+      groups,
+      totalGroups: groups.length,
+      exactGroups: groups.filter((g) => g.matchLevel === 'exact').length,
+      suspectedGroups: groups.filter((g) => g.matchLevel === 'suspected').length,
+    });
+  })
+);
+
+router.post(
+  '/resolve-duplicates',
+  requireAnyPermission(['edit', 'delete']),
+  asyncHandler(async (req, res) => {
+    const { keepId, deleteIds = [], mergedFields = null, mode = 'merge_and_delete' } = req.body || {};
+    const numericKeepId = Number(keepId);
+    const numericDeleteIds = Array.from(
+      new Set((Array.isArray(deleteIds) ? deleteIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n !== numericKeepId))
+    );
+
+    if (!Number.isInteger(numericKeepId) || numericKeepId <= 0 || numericDeleteIds.length === 0) {
+      return res.status(400).json({ message: 'Vui lòng chọn 1 hồ sơ giữ lại và ít nhất 1 hồ sơ dư thừa cần xử lý.' });
+    }
+    if (!hasPermission(req.user, 'delete')) {
+      return res.status(403).json({ message: 'Tài khoản không có quyền xóa hồ sơ dư thừa.' });
+    }
+    if (mergedFields && Object.keys(mergedFields).length > 0 && !hasPermission(req.user, 'edit')) {
+      return res.status(403).json({ message: 'Tài khoản không có quyền chỉnh sửa để gộp thông tin hồ sơ.' });
+    }
+
+    const allIds = [numericKeepId, ...numericDeleteIds];
+    const placeholders = allIds.map(() => '?').join(', ');
+    const rows = await queryAll(
+      `SELECT r.*, a.name AS area_name FROM residents r LEFT JOIN areas a ON r.area_id = a.id WHERE r.id IN (${placeholders})`,
+      allIds
+    );
+    const rowMap = new Map(rows.map((r) => [Number(r.id), r]));
+    const keepRow = rowMap.get(numericKeepId);
+    if (!keepRow) {
+      return res.status(404).json({ message: 'Không tìm thấy hồ sơ được chọn giữ lại.' });
+    }
+    const delRows = numericDeleteIds.map((id) => rowMap.get(id)).filter(Boolean);
+    if (delRows.length === 0) {
+      return res.status(404).json({ message: 'Không tìm thấy các hồ sơ dư thừa cần xóa.' });
+    }
+
+    for (const r of [keepRow, ...delRows]) {
+      if (!canAccessArea(req.user, r.area_id)) {
+        return res.status(403).json({
+          message: `Hồ sơ "${r.full_name}" thuộc "${r.area_name}" nằm ngoài phạm vi địa bàn của bạn.`,
+        });
+      }
+    }
+
+    const now = getNowTimestamp();
+    const today = getTodayIso();
+
+    const MERGEABLE_FIELDS = [
+      'full_name',
+      'dob',
+      'gender',
+      'id_type',
+      'id_number',
+      'phone',
+      'area_id',
+      'household_id',
+      'address',
+      'residence_type',
+      'residence_status',
+      'registration_date',
+      'expiry_date',
+      'notes',
+      'hometown',
+      'permanent_address',
+      'occupation',
+      'relationship',
+      'stay_reason',
+      'nationality',
+      'passport_expiry_date',
+      'entry_doc_type',
+      'visa_type',
+      'visa_symbol',
+      'visa_number',
+      'visa_issue_date',
+      'visa_expiry_date',
+      'entry_date',
+      'entry_port',
+      'sponsor_name',
+      'sponsor_phone',
+      'declaration_status',
+      'job_position',
+      'workplace',
+      'workplace_address',
+      'work_permit_status',
+      'foreigner_category',
+      'room_number',
+      'expected_stay_duration',
+      'accommodation_name',
+      'ward',
+      'province',
+      'entry_purpose',
+      'actual_departure_date',
+      'checkout_by',
+    ];
+
+    const updatedData = { ...keepRow };
+    if (mode === 'merge_and_delete' || (mergedFields && typeof mergedFields === 'object')) {
+      for (const f of MERGEABLE_FIELDS) {
+        if (mergedFields && Object.prototype.hasOwnProperty.call(mergedFields, f)) {
+          updatedData[f] = mergedFields[f];
+        } else if (
+          mode === 'merge_and_delete' &&
+          (updatedData[f] === null || updatedData[f] === undefined || String(updatedData[f]).trim() === '')
+        ) {
+          const donor = delRows.find(
+            (d) => d[f] !== null && d[f] !== undefined && String(d[f]).trim() !== ''
+          );
+          if (donor) updatedData[f] = donor[f];
+        }
+      }
+    }
+
+    const finalIdNum = String(updatedData.id_number || keepRow.id_number).trim().replace(/\s+/g, '').toUpperCase();
+    const finalIdNorm = normalizeDocNumberKey(finalIdNum);
+    const finalFullName = cleanSpaces(updatedData.full_name || keepRow.full_name);
+    const finalNameNorm = normalizeNameKey(finalFullName);
+    const finalNationality =
+      updatedData.subject_type === 'foreigner'
+        ? normalizeNationalityDisplay(updatedData.nationality) || cleanSpaces(updatedData.nationality)
+        : 'Việt Nam';
+    const finalNatNorm = normalizeNationalityKey(finalNationality);
+
+    const conflictDup = await queryOne(
+      `SELECT id FROM residents WHERE (id_number_norm = ? OR upper(id_number) = ?) AND id NOT IN (${placeholders})`,
+      [finalIdNorm, finalIdNum, ...allIds]
+    );
+    if (conflictDup) {
+      return res.status(409).json({
+        message: `Số giấy tờ "${finalIdNum}" đang trùng với một hồ sơ khác (#${conflictDup.id}) ngoài nhóm đang gộp.`,
+      });
+    }
+
+    const stayComputed = computeStoredStayFields({
+      subject_type: updatedData.subject_type,
+      registration_date: updatedData.registration_date,
+      entry_date: updatedData.entry_date,
+      expiry_date: updatedData.expiry_date,
+      residence_status: updatedData.residence_status,
+    });
+
+    await runTransaction(async () => {
+      const delPh = numericDeleteIds.map(() => '?').join(', ');
+      // Chuyển toàn bộ lịch sử biến động sang hồ sơ được giữ lại trước khi xóa bản dư thừa
+      await execute(
+        `UPDATE residence_events SET resident_id = ? WHERE resident_id IN (${delPh})`,
+        [numericKeepId, ...numericDeleteIds]
+      );
+      await execute(`DELETE FROM residents WHERE id IN (${delPh})`, numericDeleteIds);
+
+      await execute(
+        `UPDATE residents SET
+          full_name = ?, dob = ?, gender = ?, id_type = ?, id_number = ?, phone = ?,
+          area_id = ?, household_id = ?, address = ?, residence_type = ?, residence_status = ?,
+          registration_date = ?, expiry_date = ?, notes = ?,
+          hometown = ?, permanent_address = ?, occupation = ?, relationship = ?, stay_reason = ?,
+          nationality = ?, passport_expiry_date = ?, entry_doc_type = ?, visa_type = ?, visa_symbol = ?,
+          visa_number = ?, visa_issue_date = ?, visa_expiry_date = ?, entry_date = ?, entry_port = ?,
+          sponsor_name = ?, sponsor_phone = ?, declaration_status = ?, job_position = ?, workplace = ?,
+          workplace_address = ?, work_permit_status = ?, foreigner_category = ?,
+          room_number = ?, expected_stay_duration = ?, accommodation_name = ?, ward = ?, province = ?,
+          entry_purpose = ?, actual_departure_date = ?, checkout_by = ?,
+          stay_days = ?, is_stay_60_plus = ?,
+          id_number_norm = ?, full_name_norm = ?, nationality_norm = ?,
+          updated_by = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          finalFullName,
+          updatedData.dob,
+          normalizeGenderDisplay(updatedData.gender) || updatedData.gender || 'Nam',
+          updatedData.id_type,
+          finalIdNum,
+          cleanSpaces(updatedData.phone),
+          Number(updatedData.area_id),
+          updatedData.household_id ? Number(updatedData.household_id) : null,
+          cleanSpaces(updatedData.address),
+          updatedData.residence_type,
+          updatedData.residence_status,
+          updatedData.registration_date,
+          updatedData.expiry_date || null,
+          cleanSpaces(updatedData.notes),
+          cleanSpaces(updatedData.hometown),
+          cleanSpaces(updatedData.permanent_address),
+          cleanSpaces(updatedData.occupation),
+          cleanSpaces(updatedData.relationship),
+          cleanSpaces(updatedData.stay_reason),
+          finalNationality,
+          updatedData.passport_expiry_date || null,
+          updatedData.entry_doc_type || '',
+          updatedData.visa_type || '',
+          normalizeVisaSymbol(updatedData.visa_symbol),
+          cleanSpaces(updatedData.visa_number).toUpperCase(),
+          updatedData.visa_issue_date || null,
+          updatedData.visa_expiry_date || null,
+          updatedData.entry_date || null,
+          cleanSpaces(updatedData.entry_port),
+          cleanSpaces(updatedData.sponsor_name),
+          cleanSpaces(updatedData.sponsor_phone),
+          updatedData.declaration_status || 'Đã khai báo',
+          cleanSpaces(updatedData.job_position),
+          cleanSpaces(updatedData.workplace),
+          cleanSpaces(updatedData.workplace_address),
+          updatedData.work_permit_status || '',
+          updatedData.foreigner_category || '',
+          cleanSpaces(updatedData.room_number),
+          cleanSpaces(updatedData.expected_stay_duration),
+          cleanSpaces(updatedData.accommodation_name),
+          cleanSpaces(updatedData.ward),
+          cleanSpaces(updatedData.province),
+          cleanSpaces(updatedData.entry_purpose),
+          updatedData.actual_departure_date || null,
+          cleanSpaces(updatedData.checkout_by),
+          stayComputed.stay_days,
+          toDbBool(stayComputed.is_stay_60_plus),
+          finalIdNorm,
+          finalNameNorm,
+          finalNatNorm,
+          req.user.id,
+          now,
+          numericKeepId,
+        ]
+      );
+
+      await execute(
+        `INSERT INTO residence_events (
+          resident_id, household_id, area_id, event_type, event_date, previous_expiry, new_expiry, description, performed_by, performed_by_name, created_at
+        ) VALUES (?, ?, ?, 'Cập nhật thông tin', ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          numericKeepId,
+          updatedData.household_id ? Number(updatedData.household_id) : null,
+          Number(updatedData.area_id),
+          today,
+          keepRow.expiry_date,
+          updatedData.expiry_date || null,
+          `Rà soát trùng lặp: Giữ hồ sơ #${numericKeepId} và gộp/xóa ${delRows.length} bản dư thừa (${delRows.map((d) => `#${d.id} ${d.id_number}`).join(', ')})`,
+          req.user.id,
+          req.user.full_name,
+          now,
+        ]
+      );
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'MERGE_DUPLICATES',
+      entityType: 'resident',
+      entityId: numericKeepId,
+      entityLabel: `${finalFullName} (${finalIdNum})`,
+      areaName: keepRow.area_name || '',
+      details: `Giữ hồ sơ #${numericKeepId}, xóa ${delRows.length} bản trùng (${delRows.map((d) => `#${d.id} - ${d.full_name} [${d.id_number}]`).join('; ')})`,
+    });
+
+    res.json({
+      keptId: numericKeepId,
+      deletedCount: delRows.length,
+      message: `Đã giữ lại hồ sơ "${finalFullName}" và xử lý ${delRows.length} bản trùng lặp.`,
+    });
+  })
+);
 
 router.get(
   '/',
   requirePermission('view'),
   asyncHandler(async (req, res) => {
-    const rows = await queryFilteredResidents(req.user, req.query);
+    const { items: rows, validationCounts } = await queryFilteredResidents(req.user, req.query);
     const page = Math.max(1, Number(req.query.page || 1));
     const limit = Math.min(100, Math.max(1, Number(req.query.limit || 15)));
     const total = rows.length;
@@ -301,6 +922,7 @@ router.get(
       page,
       limit,
       totalPages: Math.max(1, Math.ceil(total / limit)),
+      validationCounts,
     });
   })
 );
@@ -309,7 +931,18 @@ router.get(
   '/export',
   requirePermission('export'),
   asyncHandler(async (req, res) => {
-    const rows = await queryFilteredResidents(req.user, req.query);
+    const { items: rows } = await queryFilteredResidents(req.user, req.query);
+
+    if (String(req.query.format || '').toLowerCase() === 'json') {
+      await logAudit({
+        user: req.user,
+        action: 'EXPORT',
+        entityType: 'resident',
+        entityLabel: `Xuất Excel ${rows.length} nhân khẩu`,
+        details: `Bộ lọc: ${JSON.stringify(req.query)}`,
+      });
+      return res.json({ items: rows, total: rows.length });
+    }
     const csv = buildCsv(
       [
         {
@@ -387,6 +1020,11 @@ router.get(
         },
         { key: 'validity_label', label: 'Tình trạng hạn' },
         {
+          key: 'validation_issues',
+          label: 'Cảnh báo / Lỗi dữ liệu',
+          accessor: (r) => (r.validation_issues || []).map((i) => i.message).join(' | '),
+        },
+        {
           key: 'has_children',
           label: 'Có trẻ em ở cùng',
           accessor: (r) => (r.has_children ? 'Có' : 'Không'),
@@ -433,46 +1071,125 @@ router.get(
 
 router.post(
   '/check-duplicates',
-  requirePermission('create'),
+  requireAnyPermission(['create', 'edit']),
   asyncHandler(async (req, res) => {
     const rawIds = Array.isArray(req.body?.idNumbers) ? req.body.idNumbers : [];
-    const cleanIds = Array.from(
-      new Set(rawIds.map((x) => String(x || '').trim().toUpperCase()).filter(Boolean))
-    ).slice(0, 5000);
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    const excludeId = req.body?.excludeId ? Number(req.body.excludeId) : null;
 
-    if (cleanIds.length === 0) {
-      return res.json({ duplicates: {} });
+    const cleanNormIds = new Set();
+    for (const x of rawIds) {
+      const k = normalizeDocNumberKey(x);
+      if (k) cleanNormIds.add(k);
     }
-
-    const duplicates = {};
-    const CHUNK = 250;
-    for (let i = 0; i < cleanIds.length; i += CHUNK) {
-      const slice = cleanIds.slice(i, i + CHUNK);
-      const placeholders = slice.map(() => '?').join(', ');
-      const found = await queryAll(
-        `SELECT r.id, r.id_number, r.full_name, r.subject_type, r.area_id, r.residence_type,
-                a.name AS area_name
-         FROM residents r
-         LEFT JOIN areas a ON r.area_id = a.id
-         WHERE upper(r.id_number) IN (${placeholders})`,
-        slice
-      );
-      for (const row of found) {
-        const key = String(row.id_number || '').trim().toUpperCase();
-        duplicates[key] = {
-          id: row.id,
-          id_number: row.id_number,
-          full_name: row.full_name,
-          subject_type: row.subject_type,
-          area_id: row.area_id,
-          area_name: row.area_name || '',
-          residence_type: row.residence_type,
-          canOverwrite: canAccessArea(req.user, row.area_id),
-        };
+    const personKeys = new Set();
+    const candidateNameNorms = new Set();
+    for (const it of items.slice(0, 5000)) {
+      const dk = normalizeDocNumberKey(it?.id_number);
+      if (dk) cleanNormIds.add(dk);
+      const dobIso = normalizeDateToIso(it?.dob);
+      const pk = makePersonCompositeKey(it?.full_name, dobIso, it?.nationality);
+      if (pk) {
+        personKeys.add(pk);
+        candidateNameNorms.add(normalizeNameKey(it?.full_name));
       }
     }
 
-    res.json({ duplicates });
+    const docIdArr = Array.from(cleanNormIds).slice(0, 5000);
+    const nameNormArr = Array.from(candidateNameNorms).slice(0, 5000);
+
+    if (docIdArr.length === 0 && nameNormArr.length === 0) {
+      return res.json({ duplicates: {}, exactByDocKey: {}, suspectedByPersonKey: {} });
+    }
+
+    const duplicates = {};
+    const exactByDocKey = {};
+    const suspectedByPersonKey = {};
+    const CHUNK = 250;
+
+    for (let i = 0; i < docIdArr.length; i += CHUNK) {
+      const slice = docIdArr.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => '?').join(', ');
+      const found = await queryAll(
+        `SELECT r.id, r.id_number, r.id_number_norm, r.full_name, r.dob, r.gender, r.nationality,
+                r.subject_type, r.area_id, r.residence_type, r.residence_status, r.address,
+                h.name AS household_name, a.name AS area_name
+         FROM residents r
+         LEFT JOIN households h ON r.household_id = h.id
+         LEFT JOIN areas a ON r.area_id = a.id
+         WHERE (r.id_number_norm IN (${placeholders}) OR upper(r.id_number) IN (${placeholders}))`,
+        [...slice, ...slice]
+      );
+      for (const row of found) {
+        if (excludeId && Number(row.id) === excludeId) continue;
+        const normKey = row.id_number_norm || normalizeDocNumberKey(row.id_number);
+        const upperKey = String(row.id_number || '').trim().toUpperCase();
+        const payload = {
+          id: row.id,
+          id_number: row.id_number,
+          id_number_norm: normKey,
+          full_name: row.full_name,
+          dob: row.dob,
+          gender: row.gender,
+          nationality: row.nationality,
+          subject_type: row.subject_type,
+          area_id: row.area_id,
+          area_name: row.area_name || '',
+          household_name: row.household_name || '',
+          address: row.address || '',
+          residence_type: row.residence_type,
+          residence_status: row.residence_status,
+          canOverwrite: canAccessArea(req.user, row.area_id),
+        };
+        if (normKey) {
+          exactByDocKey[normKey] = payload;
+          duplicates[normKey] = payload;
+        }
+        if (upperKey && upperKey !== normKey) {
+          duplicates[upperKey] = payload;
+        }
+      }
+    }
+
+    for (let i = 0; i < nameNormArr.length; i += CHUNK) {
+      const slice = nameNormArr.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => '?').join(', ');
+      const found = await queryAll(
+        `SELECT r.id, r.id_number, r.id_number_norm, r.full_name, r.full_name_norm, r.dob, r.gender,
+                r.nationality, r.nationality_norm, r.subject_type, r.area_id, r.residence_type,
+                r.residence_status, r.address, h.name AS household_name, a.name AS area_name
+         FROM residents r
+         LEFT JOIN households h ON r.household_id = h.id
+         LEFT JOIN areas a ON r.area_id = a.id
+         WHERE r.full_name_norm IN (${placeholders})`,
+        slice
+      );
+      for (const row of found) {
+        if (excludeId && Number(row.id) === excludeId) continue;
+        const pk = makePersonCompositeKey(row.full_name, row.dob, row.nationality);
+        if (!pk || !personKeys.has(pk)) continue;
+        if (!suspectedByPersonKey[pk]) suspectedByPersonKey[pk] = [];
+        suspectedByPersonKey[pk].push({
+          id: row.id,
+          id_number: row.id_number,
+          id_number_norm: row.id_number_norm || normalizeDocNumberKey(row.id_number),
+          full_name: row.full_name,
+          dob: row.dob,
+          gender: row.gender,
+          nationality: row.nationality,
+          subject_type: row.subject_type,
+          area_id: row.area_id,
+          area_name: row.area_name || '',
+          household_name: row.household_name || '',
+          address: row.address || '',
+          residence_type: row.residence_type,
+          residence_status: row.residence_status,
+          canOverwrite: canAccessArea(req.user, row.area_id),
+        });
+      }
+    }
+
+    res.json({ duplicates, exactByDocKey, suspectedByPersonKey });
   })
 );
 
@@ -506,6 +1223,7 @@ router.post(
     const {
       rows = [],
       duplicateMode = 'skip',
+      allowSuspectedDuplicates = false,
       defaultAreaId = null,
       autoCreateAreas = false,
       autoCreateAccommodations = false,
@@ -636,28 +1354,53 @@ router.post(
     const pendingNewHouseholds = [];
     const pendingHhByTempKey = new Map();
 
-    const candidateIds = Array.from(
+    const candidateNormIds = Array.from(
       new Set(
         rows
-          .map((r) => String(r?.id_number || '').trim().toUpperCase())
+          .map((r) => normalizeDocNumberKey(r?.id_number))
+          .filter(Boolean)
+      )
+    );
+    const candidateNormNames = Array.from(
+      new Set(
+        rows
+          .map((r) => normalizeNameKey(r?.full_name))
           .filter(Boolean)
       )
     );
 
     const existingByIdNum = new Map();
+    const existingByPersonKey = new Map();
     const LOOKUP_CHUNK = 250;
-    for (let i = 0; i < candidateIds.length; i += LOOKUP_CHUNK) {
-      const slice = candidateIds.slice(i, i + LOOKUP_CHUNK);
+    for (let i = 0; i < candidateNormIds.length; i += LOOKUP_CHUNK) {
+      const slice = candidateNormIds.slice(i, i + LOOKUP_CHUNK);
       const placeholders = slice.map(() => '?').join(', ');
       const found = await queryAll(
         `SELECT r.*, a.name AS area_name
          FROM residents r
          LEFT JOIN areas a ON r.area_id = a.id
-         WHERE upper(r.id_number) IN (${placeholders})`,
-        slice
+         WHERE (r.id_number_norm IN (${placeholders}) OR upper(r.id_number) IN (${placeholders}))`,
+        [...slice, ...slice]
       );
       for (const item of found) {
-        existingByIdNum.set(String(item.id_number || '').trim().toUpperCase(), item);
+        const key = item.id_number_norm || normalizeDocNumberKey(item.id_number);
+        if (key) existingByIdNum.set(key, item);
+      }
+    }
+    if (!allowSuspectedDuplicates && candidateNormNames.length > 0) {
+      for (let i = 0; i < candidateNormNames.length; i += LOOKUP_CHUNK) {
+        const slice = candidateNormNames.slice(i, i + LOOKUP_CHUNK);
+        const placeholders = slice.map(() => '?').join(', ');
+        const found = await queryAll(
+          `SELECT r.id, r.id_number, r.id_number_norm, r.full_name, r.dob, r.nationality
+           FROM residents r
+           WHERE r.full_name_norm IN (${placeholders})`,
+          slice
+        );
+        for (const item of found) {
+          const pk = makePersonCompositeKey(item.full_name, item.dob, item.nationality);
+          if (pk) existingByPersonKey.set(pk, item);
+        }
       }
     }
 
@@ -667,18 +1410,25 @@ router.post(
     const toUpdate = [];
     const errors = [];
     let skippedCount = 0;
+    let suspectedSkippedCount = 0;
     const seenInFile = new Map();
+    const seenPersonInFile = new Map();
 
     for (let idx = 0; idx < rows.length; idx++) {
       const raw = rows[idx] || {};
       const rowNum = Number(raw.rowNumber || idx + 2);
       const subjectType = raw.subject_type === 'foreigner' ? 'foreigner' : 'vietnamese';
-      const fullName = String(raw.full_name || '').trim();
-      const idNumber = String(raw.id_number || '').trim().toUpperCase();
-      const address = String(raw.address || '').trim();
+      const fullName = cleanSpaces(raw.full_name);
+      const idNumber = String(raw.id_number || '').trim().replace(/\s+/g, '').toUpperCase();
+      const idNumberNorm = normalizeDocNumberKey(idNumber);
+      const fullNameNorm = normalizeNameKey(fullName);
+      const address = cleanSpaces(raw.address);
       const cleanDob = normalizeDateToIso(raw.dob);
       const nationality =
-        subjectType === 'foreigner' ? String(raw.nationality || '').trim() : 'Việt Nam';
+        subjectType === 'foreigner'
+          ? normalizeNationalityDisplay(raw.nationality) || cleanSpaces(raw.nationality)
+          : 'Việt Nam';
+      const nationalityNorm = normalizeNationalityKey(nationality);
 
       if (!fullName || !cleanDob || !idNumber || !address) {
         errors.push({
@@ -784,6 +1534,8 @@ router.post(
             head_phone: hhPhone,
             area_id: resolvedArea.id,
             address,
+            name_norm: normalizeNameKey(accommInputName).toLowerCase(),
+            address_norm: normalizeNameKey(address).toLowerCase(),
             registered_date: normalizeDateToIso(raw.registration_date) || today,
             status: 'Đang hoạt động',
             notes: 'Tự động tạo từ file Excel nhập nhân khẩu',
@@ -875,11 +1627,13 @@ router.post(
         continue;
       }
 
-      if (seenInFile.has(idNumber)) {
+      const personKey = makePersonCompositeKey(fullName, cleanDob, nationality);
+
+      if (seenInFile.has(idNumberNorm || idNumber)) {
         skippedCount++;
         continue;
       }
-      seenInFile.set(idNumber, true);
+      seenInFile.set(idNumberNorm || idNumber, true);
 
       const cleanRoomNumber = String(raw.room_number || '').trim();
       const cleanExpectedStay = String(raw.expected_stay_duration || '').trim();
@@ -897,6 +1651,41 @@ router.post(
           : '';
       const cleanStayReason = String(raw.stay_reason || cleanEntryPurpose || '').trim();
 
+      const valRes = validateResidentRecord(
+        {
+          subject_type: subjectType,
+          full_name: fullName,
+          dob: cleanDob,
+          gender: normalizeGenderDisplay(raw.gender) || String(raw.gender || 'Nam').trim() || 'Nam',
+          id_type: subjectType === 'foreigner' ? 'Hộ chiếu' : String(raw.id_type || 'CCCD').trim() || 'CCCD',
+          id_number: idNumber,
+          phone: String(raw.phone || '').trim(),
+          sponsor_phone: subjectType === 'foreigner' ? String(raw.sponsor_phone || '').trim() : '',
+          area_id: resolvedArea.id,
+          address,
+          nationality,
+          registration_date: cleanRegDate,
+          expiry_date: cleanExpiry,
+          expected_stay_duration: cleanExpectedStay,
+          actual_departure_date: cleanActualDeparture,
+          visa_issue_date: cleanVisaIssueDate,
+          visa_expiry_date: cleanVisaExp,
+          passport_expiry_date: cleanPassportExp,
+          entry_date: cleanEntryDate,
+        },
+        { todayIso: today }
+      );
+      const hardErrors = valRes.issues.filter((iss) => iss.severity === 'error');
+      if (hardErrors.length > 0) {
+        errors.push({
+          rowNumber: rowNum,
+          full_name: fullName,
+          id_number: idNumber,
+          message: hardErrors.map((e) => e.message).join('; '),
+        });
+        continue;
+      }
+
       const stayComputed = computeStoredStayFields({
         subject_type: subjectType,
         registration_date: cleanRegDate,
@@ -912,9 +1701,12 @@ router.post(
         hhTempKey,
         full_name: fullName,
         dob: cleanDob,
-        gender: String(raw.gender || 'Nam').trim() || 'Nam',
+        gender: normalizeGenderDisplay(raw.gender) || String(raw.gender || 'Nam').trim() || 'Nam',
         id_type: subjectType === 'foreigner' ? 'Hộ chiếu' : String(raw.id_type || 'CCCD').trim() || 'CCCD',
         id_number: idNumber,
+        id_number_norm: idNumberNorm,
+        full_name_norm: fullNameNorm,
+        nationality_norm: nationalityNorm,
         phone: String(raw.phone || '').trim(),
         area_id: resolvedArea.id,
         area_name: resolvedArea.name,
@@ -968,7 +1760,7 @@ router.post(
         is_stay_60_plus: stayComputed.is_stay_60_plus,
       };
 
-      const existing = existingByIdNum.get(idNumber);
+      const existing = existingByIdNum.get(idNumberNorm) || existingByIdNum.get(idNumber);
       if (existing) {
         if (cleanDupMode === 'skip') {
           skippedCount++;
@@ -985,6 +1777,16 @@ router.post(
         }
         toUpdate.push({ existing, prepared });
       } else {
+        const suspectedDb = personKey ? existingByPersonKey.get(personKey) : null;
+        const suspectedInFile = personKey ? seenPersonInFile.has(personKey) : false;
+        if (!allowSuspectedDuplicates && (suspectedDb || suspectedInFile)) {
+          suspectedSkippedCount++;
+          skippedCount++;
+          continue;
+        }
+        if (personKey && !seenPersonInFile.has(personKey)) {
+          seenPersonInFile.set(personKey, true);
+        }
         toInsert.push(prepared);
       }
     }
@@ -1002,7 +1804,7 @@ router.post(
           const HH_BATCH = 250;
           for (let i = 0; i < pendingNewHouseholds.length; i += HH_BATCH) {
             const batch = pendingNewHouseholds.slice(i, i + HH_BATCH);
-            const rowTuple = `(${new Array(21).fill('?').join(', ')})`;
+            const rowTuple = `(${new Array(23).fill('?').join(', ')})`;
             const valuesSql = batch.map(() => rowTuple).join(', ');
             const params = [];
             for (const h of batch) {
@@ -1024,6 +1826,8 @@ router.post(
                 null,
                 h.status,
                 h.notes,
+                h.name_norm || '',
+                h.address_norm || '',
                 req.user.id,
                 req.user.id,
                 now,
@@ -1035,7 +1839,7 @@ router.post(
                 code, name, type, head_name, head_phone, area_id, address, capacity,
                 has_children, children_count, children_json,
                 management_unit, representative_name, registered_date, locked_date, status,
-                notes, created_by, updated_by, created_at, updated_at
+                notes, name_norm, address_norm, created_by, updated_by, created_at, updated_at
               ) VALUES ${valuesSql} RETURNING id`,
               params
             );
@@ -1054,8 +1858,8 @@ router.post(
                 code, name, type, head_name, head_phone, area_id, address, capacity,
                 has_children, children_count, children_json,
                 management_unit, representative_name, registered_date, locked_date, status,
-                notes, created_by, updated_by, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                notes, name_norm, address_norm, created_by, updated_by, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 h.code,
                 h.name,
@@ -1074,6 +1878,8 @@ router.post(
                 null,
                 h.status,
                 h.notes,
+                h.name_norm || '',
+                h.address_norm || '',
                 req.user.id,
                 req.user.id,
                 now,
@@ -1102,7 +1908,7 @@ router.post(
         if (pg) {
           for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
             const batch = toInsert.slice(i, i + BATCH_SIZE);
-            const rowTuple = `(${new Array(55).fill('?').join(', ')})`;
+            const rowTuple = `(${new Array(58).fill('?').join(', ')})`;
             const valuesSql = batch.map(() => rowTuple).join(', ');
             const params = [];
             for (const p of batch) {
@@ -1158,6 +1964,9 @@ router.post(
                 p.checkout_by,
                 p.stay_days,
                 toDbBool(p.is_stay_60_plus),
+                p.id_number_norm,
+                p.full_name_norm,
+                p.nationality_norm,
                 req.user.id,
                 req.user.id,
                 now,
@@ -1176,6 +1985,7 @@ router.post(
                 has_children, children_count, children_json,
                 room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
                 actual_departure_date, checkout_by, stay_days, is_stay_60_plus,
+                id_number_norm, full_name_norm, nationality_norm,
                 created_by, updated_by, created_at, updated_at
               ) VALUES ${valuesSql} RETURNING id`,
               params
@@ -1224,8 +2034,9 @@ router.post(
                 has_children, children_count, children_json,
                 room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
                 actual_departure_date, checkout_by, stay_days, is_stay_60_plus,
+                id_number_norm, full_name_norm, nationality_norm,
                 created_by, updated_by, created_at, updated_at
-              ) VALUES (${new Array(55).fill('?').join(', ')})`,
+              ) VALUES (${new Array(58).fill('?').join(', ')})`,
               [
                 p.subjectType,
                 p.household_id,
@@ -1278,6 +2089,9 @@ router.post(
                 p.checkout_by,
                 p.stay_days,
                 toDbBool(p.is_stay_60_plus),
+                p.id_number_norm,
+                p.full_name_norm,
+                p.nationality_norm,
                 req.user.id,
                 req.user.id,
                 now,
@@ -1320,6 +2134,7 @@ router.post(
                foreigner_category = ?, has_children = ?, children_count = ?, children_json = ?,
                room_number = ?, expected_stay_duration = ?, accommodation_name = ?, ward = ?, province = ?, entry_purpose = ?,
                actual_departure_date = ?, checkout_by = ?, stay_days = ?, is_stay_60_plus = ?,
+               id_number_norm = ?, full_name_norm = ?, nationality_norm = ?,
                updated_by = ?, updated_at = ?
            WHERE id = ?`,
           [
@@ -1373,6 +2188,9 @@ router.post(
             p.checkout_by,
             p.stay_days,
             toDbBool(p.is_stay_60_plus),
+            p.id_number_norm,
+            p.full_name_norm,
+            p.nationality_norm,
             req.user.id,
             now,
             existing.id,
@@ -1417,6 +2235,7 @@ router.post(
       insertedCount,
       updatedCount,
       skippedCount,
+      suspectedSkippedCount,
       errorCount: errors.length,
       createdAreas,
       createdAccommodations,
@@ -1768,10 +2587,52 @@ router.post(
       return res.status(403).json({ message: `Bạn không có quyền thêm nhân khẩu tại "${areaObj.name}".` });
     }
 
-    const cleanIdNum = String(id_number).trim().toUpperCase();
-    const dup = await queryOne('SELECT id FROM residents WHERE upper(id_number) = ?', [cleanIdNum]);
+    const cleanIdNum = String(id_number).trim().replace(/\s+/g, '').toUpperCase();
+    const idNumNorm = normalizeDocNumberKey(cleanIdNum);
+    const dup = await queryOne('SELECT id FROM residents WHERE id_number_norm = ? OR upper(id_number) = ?', [
+      idNumNorm,
+      cleanIdNum,
+    ]);
     if (dup) {
       return res.status(409).json({ message: `Số CCCD/Hộ chiếu "${cleanIdNum}" đã tồn tại trong hệ thống.` });
+    }
+
+    const cleanExpiry = finalResType === 'Thường trú' && !cleanExpiryInput ? null : cleanExpiryInput;
+    const cleanVisaIssueDate =
+      subjectType === 'foreigner' && visa_issue_date ? normalizeDateToIso(visa_issue_date) : null;
+    const cleanActualDeparture = actual_departure_date ? normalizeDateToIso(actual_departure_date) : null;
+    const finalNationality =
+      subjectType === 'foreigner' ? normalizeNationalityDisplay(nationality) || cleanSpaces(nationality) : 'Việt Nam';
+    const finalGender = normalizeGenderDisplay(gender) || cleanSpaces(gender) || 'Nam';
+    const cleanFullName = cleanSpaces(full_name);
+
+    const valCheck = validateResidentRecord({
+      subject_type: subjectType,
+      full_name: cleanFullName,
+      dob: cleanDob,
+      gender: finalGender,
+      id_type: finalIdType,
+      id_number: cleanIdNum,
+      phone: cleanSpaces(phone),
+      sponsor_phone: subjectType === 'foreigner' ? cleanSpaces(sponsor_phone) : '',
+      area_id: areaObj.id,
+      address: cleanSpaces(address),
+      nationality: finalNationality,
+      registration_date: cleanRegDate,
+      expiry_date: cleanExpiry,
+      expected_stay_duration: cleanSpaces(expected_stay_duration),
+      actual_departure_date: cleanActualDeparture,
+      visa_issue_date: cleanVisaIssueDate,
+      visa_expiry_date: cleanVisaExp,
+      passport_expiry_date: cleanPassportExp,
+      entry_date: cleanEntryDate,
+    });
+    const hardValErrors = valCheck.issues.filter((i) => i.severity === 'error');
+    if (hardValErrors.length > 0) {
+      return res.status(400).json({
+        message: hardValErrors.map((e) => e.message).join(' • '),
+        validationIssues: hardValErrors,
+      });
     }
 
     let finalHouseholdId = household_id ? Number(household_id) : null;
@@ -1791,11 +2652,10 @@ router.post(
       }
     }
 
-    const cleanExpiry = finalResType === 'Thường trú' && !cleanExpiryInput ? null : cleanExpiryInput;
     const cleanVisaSymbol = subjectType === 'foreigner' ? normalizeVisaSymbol(visa_symbol) : '';
     const cleanVisaNumber = subjectType === 'foreigner' ? String(visa_number || '').trim().toUpperCase() : '';
-    const cleanVisaIssueDate =
-      subjectType === 'foreigner' && visa_issue_date ? normalizeDateToIso(visa_issue_date) : null;
+    const fullNameNorm = normalizeNameKey(cleanFullName);
+    const nationalityNorm = normalizeNationalityKey(finalNationality);
     const cleanEntryDocType =
       subjectType === 'foreigner'
         ? inferEntryDocType({
@@ -1862,14 +2722,15 @@ router.post(
           has_children, children_count, children_json,
           room_number, expected_stay_duration, accommodation_name, ward, province, entry_purpose,
           actual_departure_date, checkout_by, stay_days, is_stay_60_plus,
+          id_number_norm, full_name_norm, nationality_norm,
           created_by, updated_by, created_at, updated_at
-        ) VALUES (${new Array(55).fill('?').join(', ')})`,
+        ) VALUES (${new Array(58).fill('?').join(', ')})`,
         [
           subjectType,
           finalHouseholdId,
-          String(full_name).trim(),
+          cleanFullName,
           cleanDob,
-          gender,
+          finalGender,
           finalIdType,
           cleanIdNum,
           String(phone || '').trim(),
@@ -1885,7 +2746,7 @@ router.post(
           String(occupation || '').trim(),
           subjectType === 'vietnamese' ? String(relationship || 'Thành viên').trim() : 'Khách lưu trú',
           String(stay_reason || entry_purpose || '').trim(),
-          subjectType === 'foreigner' ? String(nationality || '').trim() : 'Việt Nam',
+          finalNationality,
           subjectType === 'foreigner' ? cleanPassportExp : null,
           cleanEntryDocType,
           cleanVisaType,
@@ -1912,10 +2773,13 @@ router.post(
           String(ward || '').trim(),
           String(province || '').trim(),
           String(entry_purpose || '').trim(),
-          actual_departure_date ? normalizeDateToIso(actual_departure_date) : null,
+          cleanActualDeparture,
           String(checkout_by || '').trim(),
           createStayComputed.stay_days,
           toDbBool(createStayComputed.is_stay_60_plus),
+          idNumNorm,
+          fullNameNorm,
+          nationalityNorm,
           req.user.id,
           req.user.id,
           now,
@@ -1994,11 +2858,12 @@ router.put(
       return res.status(403).json({ message: `Bạn không có quyền chuyển hồ sơ sang "${areaObj.name}".` });
     }
 
-    const nextIdNumber = String(body.id_number ?? existing.id_number).trim().toUpperCase();
-    const dup = await queryOne('SELECT id FROM residents WHERE upper(id_number) = ? AND id != ?', [
-      nextIdNumber,
-      existing.id,
-    ]);
+    const nextIdNumber = String(body.id_number ?? existing.id_number).trim().replace(/\s+/g, '').toUpperCase();
+    const nextIdNumberNorm = normalizeDocNumberKey(nextIdNumber);
+    const dup = await queryOne(
+      'SELECT id FROM residents WHERE (id_number_norm = ? OR upper(id_number) = ?) AND id != ?',
+      [nextIdNumberNorm, nextIdNumber, existing.id]
+    );
     if (dup) {
       return res.status(409).json({ message: `Số CCCD/Hộ chiếu "${nextIdNumber}" đã tồn tại.` });
     }
@@ -2146,6 +3011,53 @@ router.put(
       residence_status: nextResidenceStatusVal,
     });
 
+    const nextFullName = cleanSpaces(body.full_name ?? existing.full_name);
+    const nextGender = normalizeGenderDisplay(body.gender ?? existing.gender) || cleanSpaces(body.gender ?? existing.gender) || 'Nam';
+    const nextNationality =
+      subjectType === 'foreigner'
+        ? normalizeNationalityDisplay(body.nationality ?? existing.nationality) ||
+          cleanSpaces(body.nationality ?? existing.nationality)
+        : 'Việt Nam';
+    const nextActualDep =
+      body.actual_departure_date === undefined
+        ? existing.actual_departure_date ?? null
+        : body.actual_departure_date
+        ? normalizeDateToIso(body.actual_departure_date)
+        : null;
+    const nextExpectedStay = String(body.expected_stay_duration ?? existing.expected_stay_duration ?? '').trim();
+
+    const editValCheck = validateResidentRecord({
+      subject_type: subjectType,
+      full_name: nextFullName,
+      dob: nextDob,
+      gender: nextGender,
+      id_type: subjectType === 'foreigner' ? 'Hộ chiếu' : body.id_type ?? existing.id_type,
+      id_number: nextIdNumber,
+      phone: cleanSpaces(body.phone ?? existing.phone),
+      sponsor_phone: subjectType === 'foreigner' ? cleanSpaces(body.sponsor_phone ?? existing.sponsor_phone) : '',
+      area_id: areaObj.id,
+      address: cleanSpaces(body.address ?? existing.address),
+      nationality: nextNationality,
+      registration_date: nextRegDate,
+      expiry_date: nextExpiry,
+      expected_stay_duration: nextExpectedStay,
+      actual_departure_date: nextActualDep,
+      visa_issue_date: nextVisaIssueDate,
+      visa_expiry_date: nextVisaExp,
+      passport_expiry_date: nextPassportExp,
+      entry_date: nextEntryDate,
+    });
+    const editHardErrors = editValCheck.issues.filter((i) => i.severity === 'error');
+    if (editHardErrors.length > 0) {
+      return res.status(400).json({
+        message: editHardErrors.map((e) => e.message).join(' • '),
+        validationIssues: editHardErrors,
+      });
+    }
+
+    const nextFullNameNorm = normalizeNameKey(nextFullName);
+    const nextNationalityNorm = normalizeNationalityKey(nextNationality);
+
     await runTransaction(async () => {
       await execute(
         `UPDATE residents SET
@@ -2159,14 +3071,15 @@ router.put(
           has_children = ?, children_count = ?, children_json = ?,
           room_number = ?, expected_stay_duration = ?, accommodation_name = ?, ward = ?, province = ?, entry_purpose = ?,
           actual_departure_date = ?, checkout_by = ?, stay_days = ?, is_stay_60_plus = ?,
+          id_number_norm = ?, full_name_norm = ?, nationality_norm = ?,
           updated_by = ?, updated_at = ?
          WHERE id = ?`,
         [
           subjectType,
           nextHouseholdId,
-          String(body.full_name ?? existing.full_name).trim(),
+          nextFullName,
           nextDob,
-          body.gender ?? existing.gender,
+          nextGender,
           subjectType === 'foreigner' ? 'Hộ chiếu' : body.id_type ?? existing.id_type,
           nextIdNumber,
           String(body.phone ?? existing.phone).trim(),
@@ -2182,9 +3095,7 @@ router.put(
           String(body.occupation ?? existing.occupation).trim(),
           String(body.relationship ?? existing.relationship).trim(),
           String(body.stay_reason ?? existing.stay_reason).trim(),
-          subjectType === 'foreigner'
-            ? String(body.nationality ?? existing.nationality).trim()
-            : 'Việt Nam',
+          nextNationality,
           nextPassportExp,
           nextEntryDocType,
           nextVisaType,
@@ -2206,19 +3117,18 @@ router.put(
           nextChildrenCount,
           nextChildrenJson,
           String(body.room_number ?? existing.room_number ?? '').trim(),
-          String(body.expected_stay_duration ?? existing.expected_stay_duration ?? '').trim(),
+          nextExpectedStay,
           String(body.accommodation_name ?? existing.accommodation_name ?? '').trim(),
           String(body.ward ?? existing.ward ?? '').trim(),
           String(body.province ?? existing.province ?? '').trim(),
           String(body.entry_purpose ?? existing.entry_purpose ?? '').trim(),
-          body.actual_departure_date === undefined
-            ? existing.actual_departure_date ?? null
-            : body.actual_departure_date
-            ? normalizeDateToIso(body.actual_departure_date)
-            : null,
+          nextActualDep,
           String(body.checkout_by ?? existing.checkout_by ?? '').trim(),
           editStayComputed.stay_days,
           toDbBool(editStayComputed.is_stay_60_plus),
+          nextIdNumberNorm,
+          nextFullNameNorm,
+          nextNationalityNorm,
           req.user.id,
           now,
           existing.id,

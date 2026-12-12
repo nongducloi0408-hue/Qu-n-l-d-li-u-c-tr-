@@ -4,6 +4,7 @@ import { authenticateToken, requireActiveUser } from '../middleware/auth.js';
 import { buildAreaFilter, canAccessArea, hasPermission, requirePermission } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { cleanSpaces, normalizePhoneRaw, normalizeTextKey } from '../utils/normalization.js';
 import {
   buildCsv,
   enrichResident,
@@ -54,6 +55,10 @@ function normalizeLookupText(str) {
 }
 
 function makeAccommodationDupKey(name, address) {
+  return `${normalizeTextKey(name)}||${normalizeTextKey(address)}`;
+}
+
+function makeRawAccommodationDupKey(name, address) {
   return `${normalizeLookupText(name)}||${normalizeLookupText(address)}`;
 }
 
@@ -210,7 +215,7 @@ async function queryFilteredHouseholds(user, query) {
 
   const alertMap = new Map();
   for (const r of alertRows) {
-    const enriched = enrichResident(r);
+    const enriched = enrichResident(r, { skipValidation: true });
     if (enriched.validity_status === 'expired' || enriched.validity_status === 'expiring') {
       alertMap.set(r.household_id, (alertMap.get(r.household_id) || 0) + 1);
     }
@@ -317,6 +322,312 @@ router.get(
   })
 );
 
+router.get(
+  '/duplicates-scan',
+  requirePermission('view'),
+  asyncHandler(async (req, res) => {
+    const { area_id = 'ALL' } = req.query;
+    const areaFilter = buildAreaFilter(req.user, 'h.area_id');
+    const conditions = [areaFilter.clause];
+    const params = [...areaFilter.params];
+    if (area_id && area_id !== 'ALL') {
+      conditions.push('h.area_id = ?');
+      params.push(Number(area_id));
+    }
+
+    const rows = await queryAll(
+      `SELECT h.*, a.name AS area_name,
+              COUNT(CASE WHEN r.residence_status != 'Đã chuyển đi' THEN 1 END) AS resident_count
+       FROM households h
+       LEFT JOIN areas a ON h.area_id = a.id
+       LEFT JOIN residents r ON r.household_id = h.id
+       WHERE ${conditions.join(' AND ')}
+       GROUP BY h.id, a.name
+       ORDER BY h.id ASC`,
+      params
+    );
+
+    const enriched = rows.map((h) => ({
+      ...enrichHousehold(h),
+      name_norm: h.name_norm || normalizeTextKey(h.name),
+      address_norm: h.address_norm || normalizeTextKey(h.address),
+      phone_norm: normalizePhoneRaw(h.head_phone),
+    }));
+
+    const parent = new Map(enriched.map((h) => [h.id, h.id]));
+    const find = (x) => {
+      let p = parent.get(x);
+      while (p !== parent.get(p)) p = parent.get(p);
+      let cur = x;
+      while (cur !== p) {
+        const nxt = parent.get(cur);
+        parent.set(cur, p);
+        cur = nxt;
+      }
+      return p;
+    };
+    const union = (a, b) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent.set(rb, ra);
+    };
+
+    const exactKeysMap = new Map();
+    const codeKeysMap = new Map();
+    const suspectedNameAreaMap = new Map();
+    const suspectedAddrPhoneMap = new Map();
+
+    for (const h of enriched) {
+      if (h.name_norm && h.address_norm) {
+        const k = `${h.name_norm}||${h.address_norm}`;
+        if (!exactKeysMap.has(k)) exactKeysMap.set(k, []);
+        exactKeysMap.get(k).push(h.id);
+      }
+      if (h.code) {
+        const ck = String(h.code).trim().toUpperCase();
+        if (!codeKeysMap.has(ck)) codeKeysMap.set(ck, []);
+        codeKeysMap.get(ck).push(h.id);
+      }
+      if (h.name_norm && h.area_id) {
+        const nk = `${h.name_norm}||${h.area_id}`;
+        if (!suspectedNameAreaMap.has(nk)) suspectedNameAreaMap.set(nk, []);
+        suspectedNameAreaMap.get(nk).push(h.id);
+      }
+      if (h.address_norm && h.phone_norm) {
+        const ap = `${h.address_norm}||${h.phone_norm}`;
+        if (!suspectedAddrPhoneMap.has(ap)) suspectedAddrPhoneMap.set(ap, []);
+        suspectedAddrPhoneMap.get(ap).push(h.id);
+      }
+    }
+
+    const exactIdSet = new Set();
+    for (const map of [exactKeysMap, codeKeysMap]) {
+      for (const ids of map.values()) {
+        if (ids.length > 1) {
+          ids.forEach((id) => exactIdSet.add(id));
+          for (let i = 1; i < ids.length; i++) union(ids[0], ids[i]);
+        }
+      }
+    }
+    for (const map of [suspectedNameAreaMap, suspectedAddrPhoneMap]) {
+      for (const ids of map.values()) {
+        if (ids.length > 1) {
+          for (let i = 1; i < ids.length; i++) union(ids[0], ids[i]);
+        }
+      }
+    }
+
+    const clusters = new Map();
+    for (const h of enriched) {
+      const root = find(h.id);
+      if (!clusters.has(root)) clusters.set(root, []);
+      clusters.get(root).push(h);
+    }
+
+    const COMPARE_FIELDS = [
+      'code',
+      'name',
+      'type',
+      'head_name',
+      'head_phone',
+      'area_id',
+      'address',
+      'capacity',
+      'management_unit',
+      'registered_date',
+      'locked_date',
+      'status',
+      'notes',
+    ];
+
+    const scoreHh = (h) => {
+      let s = Number(h.resident_count || 0) * 10;
+      for (const f of COMPARE_FIELDS) {
+        if (h[f] !== null && h[f] !== undefined && String(h[f]).trim() !== '') s += 1;
+      }
+      return s;
+    };
+
+    const groups = [];
+    for (const list of clusters.values()) {
+      if (list.length < 2) continue;
+      const hasExact = list.some((h) => exactIdSet.has(h.id));
+      const matchLevel = hasExact ? 'exact' : 'suspected';
+      const sorted = [...list].sort((a, b) => scoreHh(b) - scoreHh(a) || a.id - b.id);
+
+      const diffFields = [];
+      for (const f of COMPARE_FIELDS) {
+        const vals = new Set(sorted.map((item) => String(item[f] ?? '').trim()));
+        if (vals.size > 1) diffFields.push(f);
+      }
+
+      const first = sorted[0];
+      const matchReason = hasExact
+        ? `Trùng Tên cơ sở + Địa chỉ chuẩn hóa ("${first.name}")`
+        : `Nghi ngờ trùng: Cùng tên cơ sở hoặc địa chỉ & SĐT trong "${first.area}"`;
+
+      groups.push({
+        groupId: `hh-${matchLevel}-${sorted.map((x) => x.id).join('-')}`,
+        matchLevel,
+        matchReason,
+        suggestedKeepId: sorted[0].id,
+        diffFields,
+        records: sorted.map((rec) => ({
+          ...rec,
+          canEdit: canAccessArea(req.user, rec.area_id),
+        })),
+      });
+    }
+
+    groups.sort((a, b) => {
+      if (a.matchLevel !== b.matchLevel) return a.matchLevel === 'exact' ? -1 : 1;
+      return b.records.length - a.records.length;
+    });
+
+    res.json({
+      groups,
+      totalGroups: groups.length,
+      exactGroups: groups.filter((g) => g.matchLevel === 'exact').length,
+      suspectedGroups: groups.filter((g) => g.matchLevel === 'suspected').length,
+    });
+  })
+);
+
+router.post(
+  '/resolve-duplicates',
+  requirePermission('delete'),
+  asyncHandler(async (req, res) => {
+    const { keepId, deleteIds = [], mergedFields = null, mode = 'merge_and_delete' } = req.body || {};
+    const numericKeepId = Number(keepId);
+    const numericDeleteIds = Array.from(
+      new Set((Array.isArray(deleteIds) ? deleteIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n !== numericKeepId))
+    );
+
+    if (!Number.isInteger(numericKeepId) || numericKeepId <= 0 || numericDeleteIds.length === 0) {
+      return res.status(400).json({ message: 'Vui lòng chọn 1 cơ sở lưu trú giữ lại và ít nhất 1 bản dư thừa.' });
+    }
+    if (mergedFields && Object.keys(mergedFields).length > 0 && !hasPermission(req.user, 'edit')) {
+      return res.status(403).json({ message: 'Tài khoản không có quyền chỉnh sửa để gộp thông tin cơ sở.' });
+    }
+
+    const allIds = [numericKeepId, ...numericDeleteIds];
+    const ph = allIds.map(() => '?').join(', ');
+    const rows = await queryAll(
+      `SELECT h.*, a.name AS area_name FROM households h LEFT JOIN areas a ON h.area_id = a.id WHERE h.id IN (${ph})`,
+      allIds
+    );
+    const rowMap = new Map(rows.map((r) => [Number(r.id), r]));
+    const keepRow = rowMap.get(numericKeepId);
+    if (!keepRow) {
+      return res.status(404).json({ message: 'Không tìm thấy hộ / cơ sở lưu trú được giữ lại.' });
+    }
+    const delRows = numericDeleteIds.map((id) => rowMap.get(id)).filter(Boolean);
+    if (delRows.length === 0) {
+      return res.status(404).json({ message: 'Không tìm thấy bản dư thừa cần xử lý.' });
+    }
+
+    for (const h of [keepRow, ...delRows]) {
+      if (!canAccessArea(req.user, h.area_id)) {
+        return res.status(403).json({
+          message: `Cơ sở "${h.name}" thuộc "${h.area_name}" nằm ngoài phạm vi phụ trách của bạn.`,
+        });
+      }
+    }
+
+    const MERGEABLE = [
+      'name',
+      'type',
+      'head_name',
+      'head_phone',
+      'area_id',
+      'address',
+      'capacity',
+      'management_unit',
+      'representative_name',
+      'registered_date',
+      'locked_date',
+      'status',
+      'notes',
+    ];
+    const updatedData = { ...keepRow };
+    if (mode === 'merge_and_delete' || (mergedFields && typeof mergedFields === 'object')) {
+      for (const f of MERGEABLE) {
+        if (mergedFields && Object.prototype.hasOwnProperty.call(mergedFields, f)) {
+          updatedData[f] = mergedFields[f];
+        } else if (
+          mode === 'merge_and_delete' &&
+          (updatedData[f] === null || updatedData[f] === undefined || String(updatedData[f]).trim() === '')
+        ) {
+          const donor = delRows.find((d) => d[f] !== null && d[f] !== undefined && String(d[f]).trim() !== '');
+          if (donor) updatedData[f] = donor[f];
+        }
+      }
+    }
+
+    const finalName = cleanSpaces(updatedData.name || keepRow.name);
+    const finalAddress = cleanSpaces(updatedData.address || keepRow.address);
+    const finalRep = cleanSpaces(updatedData.representative_name || updatedData.head_name || keepRow.head_name);
+    const now = getNowTimestamp();
+
+    await runTransaction(async () => {
+      const delPh = numericDeleteIds.map(() => '?').join(', ');
+      await execute(`UPDATE residents SET household_id = ? WHERE household_id IN (${delPh})`, [
+        numericKeepId,
+        ...numericDeleteIds,
+      ]);
+      await execute(`UPDATE residence_events SET household_id = ? WHERE household_id IN (${delPh})`, [
+        numericKeepId,
+        ...numericDeleteIds,
+      ]);
+      await execute(`DELETE FROM households WHERE id IN (${delPh})`, numericDeleteIds);
+
+      await execute(
+        `UPDATE households
+         SET name = ?, type = ?, head_name = ?, head_phone = ?, area_id = ?, address = ?, capacity = ?,
+             management_unit = ?, representative_name = ?, registered_date = ?, locked_date = ?, status = ?,
+             notes = ?, name_norm = ?, address_norm = ?, updated_by = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          finalName,
+          cleanSpaces(updatedData.type || keepRow.type),
+          finalRep,
+          cleanSpaces(updatedData.head_phone),
+          Number(updatedData.area_id),
+          finalAddress,
+          updatedData.capacity ? Number(updatedData.capacity) : null,
+          cleanSpaces(updatedData.management_unit),
+          finalRep,
+          updatedData.registered_date || null,
+          updatedData.locked_date || null,
+          updatedData.status || 'Đang hoạt động',
+          cleanSpaces(updatedData.notes),
+          normalizeTextKey(finalName),
+          normalizeTextKey(finalAddress),
+          req.user.id,
+          now,
+          numericKeepId,
+        ]
+      );
+    });
+
+    await logAudit({
+      user: req.user,
+      action: 'MERGE_DUPLICATES',
+      entityType: 'household',
+      entityId: numericKeepId,
+      entityLabel: `${keepRow.code} - ${finalName}`,
+      areaName: keepRow.area_name || '',
+      details: `Giữ cơ sở #${numericKeepId} (${keepRow.code}), chuyển nhân khẩu & xóa ${delRows.length} bản trùng (${delRows.map((d) => `${d.code} - ${d.name}`).join('; ')})`,
+    });
+
+    res.json({
+      keptId: numericKeepId,
+      deletedCount: delRows.length,
+      message: `Đã giữ lại "${finalName}", chuyển toàn bộ nhân khẩu liên kết và xóa ${delRows.length} bản trùng lặp.`,
+    });
+  })
+);
+
 router.post(
   '/check-duplicates',
   requirePermission('create'),
@@ -333,17 +644,20 @@ router.post(
     );
 
     const existingMap = new Map();
+    const existingRawMap = new Map();
     for (const row of existingRows) {
       existingMap.set(makeAccommodationDupKey(row.name, row.address), row);
+      existingRawMap.set(makeRawAccommodationDupKey(row.name, row.address), row);
     }
 
     const duplicates = {};
     for (const item of items.slice(0, 5000)) {
       const key = makeAccommodationDupKey(item?.name, item?.address);
-      if (!key || key === '||') continue;
-      const found = existingMap.get(key);
+      const rawKey = makeRawAccommodationDupKey(item?.name, item?.address);
+      if ((!key || key === '||') && (!rawKey || rawKey === '||')) continue;
+      const found = existingMap.get(key) || existingRawMap.get(rawKey);
       if (found) {
-        duplicates[key] = {
+        const info = {
           id: found.id,
           code: found.code,
           name: found.name,
@@ -353,6 +667,8 @@ router.post(
           status: found.status || 'Đang hoạt động',
           canOverwrite: canAccessArea(req.user, found.area_id),
         };
+        if (key && key !== '||') duplicates[key] = info;
+        if (rawKey && rawKey !== '||') duplicates[rawKey] = info;
       }
     }
 
@@ -560,6 +876,8 @@ router.post(
         area_id: resolvedArea.id,
         area_name: resolvedArea.name,
         address,
+        name_norm: normalizeTextKey(name),
+        address_norm: normalizeTextKey(address),
         capacity: cleanCapacity,
         notes: String(raw.notes || '').trim(),
       };
@@ -596,7 +914,7 @@ router.post(
         if (pg) {
           for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
             const batch = toInsert.slice(i, i + BATCH_SIZE);
-            const rowTuple = `(${new Array(21).fill('?').join(', ')})`;
+            const rowTuple = `(${new Array(23).fill('?').join(', ')})`;
             const valuesSql = batch.map(() => rowTuple).join(', ');
             const params = [];
             for (const p of batch) {
@@ -618,6 +936,8 @@ router.post(
                 p.locked_date,
                 p.status,
                 p.notes,
+                p.name_norm,
+                p.address_norm,
                 req.user.id,
                 req.user.id,
                 now,
@@ -629,7 +949,7 @@ router.post(
                 code, name, type, head_name, head_phone, area_id, address, capacity,
                 has_children, children_count, children_json,
                 management_unit, representative_name, registered_date, locked_date, status,
-                notes, created_by, updated_by, created_at, updated_at
+                notes, name_norm, address_norm, created_by, updated_by, created_at, updated_at
               ) VALUES ${valuesSql} RETURNING id`,
               params
             );
@@ -642,8 +962,8 @@ router.post(
                 code, name, type, head_name, head_phone, area_id, address, capacity,
                 has_children, children_count, children_json,
                 management_unit, representative_name, registered_date, locked_date, status,
-                notes, created_by, updated_by, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                notes, name_norm, address_norm, created_by, updated_by, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 p.code,
                 p.name,
@@ -662,6 +982,8 @@ router.post(
                 p.locked_date,
                 p.status,
                 p.notes,
+                p.name_norm,
+                p.address_norm,
                 req.user.id,
                 req.user.id,
                 now,
@@ -680,6 +1002,7 @@ router.post(
                capacity = COALESCE(?, capacity),
                management_unit = ?, representative_name = ?, registered_date = ?, locked_date = ?, status = ?,
                notes = CASE WHEN ? != '' THEN ? ELSE notes END,
+               name_norm = ?, address_norm = ?,
                updated_by = ?, updated_at = ?
            WHERE id = ?`,
           [
@@ -697,6 +1020,8 @@ router.post(
             p.status,
             p.notes,
             p.notes,
+            p.name_norm,
+            p.address_norm,
             req.user.id,
             now,
             existing.id,
@@ -964,8 +1289,8 @@ router.post(
         code, name, type, head_name, head_phone, area_id, address, capacity,
         has_children, children_count, children_json,
         management_unit, representative_name, registered_date, locked_date, status,
-        notes, created_by, updated_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        notes, name_norm, address_norm, created_by, updated_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         finalCode,
         String(name).trim(),
@@ -984,6 +1309,8 @@ router.post(
         cleanLockDate,
         finalStatus,
         String(notes || '').trim(),
+        normalizeTextKey(name),
+        normalizeTextKey(address),
         req.user.id,
         req.user.id,
         now,
@@ -1096,21 +1423,23 @@ router.put(
       };
     }
 
+    const finalHhName = String(name ?? existing.name).trim();
+    const finalHhAddress = String(address ?? existing.address).trim();
     await execute(
       `UPDATE households
        SET code = ?, name = ?, type = ?, head_name = ?, head_phone = ?, area_id = ?, address = ?, capacity = ?,
            has_children = ?, children_count = ?, children_json = ?,
            management_unit = ?, representative_name = ?, registered_date = ?, locked_date = ?, status = ?,
-           notes = ?, updated_by = ?, updated_at = ?
+           notes = ?, name_norm = ?, address_norm = ?, updated_by = ?, updated_at = ?
        WHERE id = ?`,
       [
         nextCode,
-        String(name ?? existing.name).trim(),
+        finalHhName,
         String(type ?? existing.type).trim(),
         nextRepName,
         String(head_phone ?? existing.head_phone).trim(),
         areaObj.id,
-        String(address ?? existing.address).trim(),
+        finalHhAddress,
         capacity !== '' && capacity !== null && capacity !== undefined ? Number(capacity) : null,
         childNorm.hasChildren,
         childNorm.childrenCount,
@@ -1121,6 +1450,8 @@ router.put(
         nextLockDate,
         nextStatus,
         String(notes ?? existing.notes).trim(),
+        normalizeTextKey(finalHhName),
+        normalizeTextKey(finalHhAddress),
         req.user.id,
         getNowTimestamp(),
         existing.id,

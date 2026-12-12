@@ -163,6 +163,14 @@ export default function DashboardPage({
       tone: 'kpi-danger',
       onClick: () => onNavigateResidents({ validity_status: 'expired', area_id: quickArea }),
     },
+    {
+      label: 'Hồ sơ có lỗi / Cần rà soát',
+      value: kpis.validationIssuesCount || 0,
+      hint: `${kpis.validationErrorCount || 0} lỗi đỏ • ${kpis.validationWarningCount || 0} cảnh báo vàng`,
+      icon: AlertTriangle,
+      tone: (kpis.validationErrorCount || 0) > 0 ? 'kpi-danger' : (kpis.validationIssuesCount || 0) > 0 ? 'kpi-warning' : 'kpi-green',
+      onClick: () => onNavigateResidents({ validation_filter: 'all_issues', area_id: quickArea }),
+    },
   ];
 
   return (

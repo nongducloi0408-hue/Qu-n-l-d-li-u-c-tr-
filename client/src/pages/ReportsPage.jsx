@@ -3,6 +3,7 @@ import { Download, Eye, Printer } from 'lucide-react';
 import { apiRequest, downloadCsv } from '../api/client.js';
 import { ForeignerStayDurationChart } from '../components/Charts.jsx';
 import Modal from '../components/Modal.jsx';
+import NationalityFilterSelect from '../components/NationalityFilterSelect.jsx';
 import UnitEmblem from '../components/UnitEmblem.jsx';
 import { SUBJECT_TYPES } from '../utils/constants.js';
 import {
@@ -16,6 +17,10 @@ import {
 export default function ReportsPage({ user, areas = [], syncVersion, onOpenResident }) {
   const [areaFilter, setAreaFilter] = useState('ALL');
   const [subjectFilter, setSubjectFilter] = useState('ALL');
+  const [nationalityFilter, setNationalityFilter] = useState('ALL');
+  const [genderFilter, setGenderFilter] = useState('ALL');
+  const [nationalityOptions, setNationalityOptions] = useState({ items: [], total: 0 });
+  const [natLoading, setNatLoading] = useState(false);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -33,7 +38,12 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
     setError('');
     try {
       const res = await apiRequest('/reports', {
-        params: { area_id: areaFilter, subject_type: subjectFilter },
+        params: {
+          area_id: areaFilter,
+          subject_type: subjectFilter,
+          nationality: nationalityFilter,
+          gender: genderFilter,
+        },
       });
       setData(res);
     } catch (err) {
@@ -41,18 +51,50 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
     } finally {
       setLoading(false);
     }
-  }, [areaFilter, subjectFilter]);
+  }, [areaFilter, subjectFilter, nationalityFilter, genderFilter]);
 
   useEffect(() => {
     loadReports();
   }, [loadReports, syncVersion]);
+
+  useEffect(() => {
+    let active = true;
+    if (subjectFilter === 'vietnamese') {
+      setNationalityOptions({ items: [], total: 0 });
+      return undefined;
+    }
+    setNatLoading(true);
+    apiRequest('/residents/nationalities', {
+      params: {
+        subject_type: subjectFilter === 'ALL' ? 'foreigner' : subjectFilter,
+        area_id: areaFilter || 'ALL',
+      },
+    })
+      .then((res) => {
+        if (active) setNationalityOptions({ items: res?.items || [], total: res?.total || 0 });
+      })
+      .catch(() => {
+        if (active) setNationalityOptions({ items: [], total: 0 });
+      })
+      .finally(() => {
+        if (active) setNatLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [areaFilter, subjectFilter, syncVersion]);
 
   const handleExport = async () => {
     setExporting(true);
     try {
       await downloadCsv(
         '/reports/export',
-        { area_id: areaFilter, subject_type: subjectFilter },
+        {
+          area_id: areaFilter,
+          subject_type: subjectFilter,
+          nationality: nationalityFilter,
+          gender: genderFilter,
+        },
         'bao-cao-tong-hop-cu-tru.csv'
       );
     } catch (err) {
@@ -67,7 +109,13 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
     try {
       await downloadCsv(
         '/reports/export',
-        { area_id: areaFilter, subject_type: subjectFilter, type },
+        {
+          area_id: areaFilter,
+          subject_type: subjectFilter,
+          nationality: nationalityFilter,
+          gender: genderFilter,
+          type,
+        },
         filename
       );
     } catch (err) {
@@ -86,6 +134,8 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
         params: {
           subject_type: 'foreigner',
           area_id: areaFilter,
+          nationality: nationalityFilter,
+          gender: genderFilter,
           exclude_departed: '1',
           sortBy: 'stay_duration_days',
           sortDir: 'desc',
@@ -143,6 +193,8 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
         {
           subject_type: 'foreigner',
           area_id: areaFilter,
+          nationality: nationalityFilter,
+          gender: genderFilter,
           exclude_departed: '1',
           ...drilldownMeta.queryParams,
         },
@@ -220,6 +272,30 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
                 {a.name}
               </option>
             ))}
+          </select>
+
+          {subjectFilter !== 'vietnamese' ? (
+            <NationalityFilterSelect
+              value={nationalityFilter}
+              onChange={(val) => setNationalityFilter(val)}
+              options={nationalityOptions.items}
+              totalCount={nationalityOptions.total}
+              loading={natLoading}
+              minWidth={195}
+            />
+          ) : null}
+
+          <select
+            className="select"
+            style={{ width: 135 }}
+            value={genderFilter}
+            onChange={(e) => setGenderFilter(e.target.value)}
+            title="Lọc theo giới tính"
+          >
+            <option value="ALL">Mọi giới tính</option>
+            <option value="Nam">Nam</option>
+            <option value="Nữ">Nữ</option>
+            <option value="Khác">Khác</option>
           </select>
 
           <button type="button" className="btn btn-secondary" onClick={() => window.print()}>
@@ -730,7 +806,7 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
                               onClick={() =>
                                 openStay60PlusDrilldown({
                                   titleSuffix: `≥ 60 ngày — Quốc tịch ${row.nationality}`,
-                                  extraQuery: { search: row.nationality },
+                                  extraQuery: { nationality: row.nationality },
                                 })
                               }
                             >

@@ -22,6 +22,9 @@ import { hasPerm } from './utils/format.js';
 const DEFAULT_RESIDENT_FILTERS = {
   search: '',
   subject_type: 'ALL',
+  nationality: 'ALL',
+  gender: 'ALL',
+  household_id: 'ALL',
   foreigner_category: 'ALL',
   visa_symbol: 'ALL',
   entry_doc_type: 'ALL',
@@ -30,6 +33,7 @@ const DEFAULT_RESIDENT_FILTERS = {
   residence_status: 'ALL',
   area_id: 'ALL',
   validity_status: 'ALL',
+  validation_filter: 'ALL',
   stay_duration_group: 'ALL',
   min_days: '',
   stay_60_plus: false,
@@ -235,6 +239,13 @@ export default function App() {
               filters={residentFilters}
               onFiltersChange={setResidentFilters}
               onOpenResident={(id) => setOpenResidentId(id)}
+              onEditResident={(resident) =>
+                setResidentFormState({
+                  resident,
+                  defaultHousehold: null,
+                  defaultSubjectType: resident.subject_type,
+                })
+              }
               onMutated={triggerSync}
               onOpenExcelImport={() => handleOpenExcelImport('')}
               onAddResident={(defaultHh, defaultSubjectType = 'vietnamese') =>
@@ -272,10 +283,18 @@ export default function App() {
             <ForeignerCategoriesPage
               user={user}
               areas={areas}
+              households={householdOptions}
               syncVersion={syncVersion}
               initialCategory={foreignerCatFilter}
               initialFilter={foreignerNavFilter}
               onOpenResident={(id) => setOpenResidentId(id)}
+              onEditResident={(resident) =>
+                setResidentFormState({
+                  resident,
+                  defaultHousehold: null,
+                  defaultSubjectType: resident.subject_type,
+                })
+              }
               onMutated={triggerSync}
               onOpenExcelImport={() => handleOpenExcelImport('foreigner')}
               onAddForeigner={(catCode) =>

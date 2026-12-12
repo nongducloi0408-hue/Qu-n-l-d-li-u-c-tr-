@@ -5,6 +5,11 @@ import { buildAreaFilter, requirePermission } from '../middleware/rbac.js';
 import { logAudit } from '../utils/audit.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import {
+  normalizeGenderDisplay,
+  normalizeNationalityDisplay,
+  normalizeNationalityKey,
+} from '../utils/normalization.js';
+import {
   buildCsv,
   diffDaysFromToday,
   enrichResident,
@@ -19,7 +24,7 @@ const router = express.Router();
 router.use(authenticateToken, requireActiveUser);
 
 async function buildReportData(user, query) {
-  const { area_id = 'ALL', subject_type = 'ALL' } = query;
+  const { area_id = 'ALL', subject_type = 'ALL', nationality = 'ALL', gender = 'ALL' } = query;
   const areaFilter = buildAreaFilter(user, 'area_id');
   const residentsRaw = await queryAll(
     `SELECT r.*, a.name AS area_name
@@ -56,6 +61,26 @@ async function buildReportData(user, query) {
   if (subject_type && subject_type !== 'ALL') {
     residents = residents.filter((r) => r.subject_type === subject_type);
     events = events.filter((e) => e.subject_type === subject_type);
+  }
+  if (nationality && nationality !== 'ALL') {
+    if (nationality === 'CHUA_RO') {
+      residents = residents.filter((r) => !String(r.nationality || '').trim());
+    } else {
+      const targetNatKey = normalizeNationalityKey(nationality);
+      residents = residents.filter(
+        (r) => (r.nationality_norm || normalizeNationalityKey(r.nationality)) === targetNatKey
+      );
+    }
+    const matchedIds = new Set(residents.map((r) => r.id));
+    events = events.filter((e) => matchedIds.has(e.resident_id));
+  }
+  if (gender && gender !== 'ALL') {
+    const targetGender = normalizeGenderDisplay(gender) || gender;
+    residents = residents.filter(
+      (r) => (normalizeGenderDisplay(r.gender) || r.gender) === targetGender
+    );
+    const matchedIds = new Set(residents.map((r) => r.id));
+    events = events.filter((e) => matchedIds.has(e.resident_id));
   }
 
   const activeResidents = residents.filter((r) => r.residence_status !== 'Đã chuyển đi');
@@ -211,14 +236,15 @@ async function buildReportData(user, query) {
 
   const stay60NatMap = new Map();
   for (const r of activeForeigners60Plus) {
-    const nat = r.nationality || 'Chưa rõ';
-    if (!stay60NatMap.has(nat)) stay60NatMap.set(nat, []);
-    stay60NatMap.get(nat).push(r);
+    const natKey = r.nationality_norm || normalizeNationalityKey(r.nationality) || 'CHUA_RO';
+    const natDisplay = normalizeNationalityDisplay(r.nationality) || r.nationality || 'Chưa rõ';
+    if (!stay60NatMap.has(natKey)) stay60NatMap.set(natKey, { nationality: natDisplay, list: [] });
+    stay60NatMap.get(natKey).list.push(r);
   }
-  const stay60ByNationality = Array.from(stay60NatMap.entries())
-    .map(([nationality, list]) => ({
-      nationality,
-      ...countStatuses(list),
+  const stay60ByNationality = Array.from(stay60NatMap.values())
+    .map((entry) => ({
+      nationality: entry.nationality,
+      ...countStatuses(entry.list),
     }))
     .sort((a, b) => b.count - a.count);
 
@@ -319,16 +345,27 @@ async function buildReportData(user, query) {
   }
   const byHouseholdType = Array.from(hhTypeMap.values()).sort((a, b) => b.total - a.total);
 
-  // 6. Thống kê Người nước ngoài theo Quốc tịch
+  // 6. Thống kê Người nước ngoài theo Quốc tịch (chuẩn hóa gộp trùng tên nước)
   const nationalityMap = new Map();
   for (const r of activeResidents.filter((x) => x.subject_type === 'foreigner')) {
-    const nat = r.nationality || 'Chưa rõ';
-    const cur = nationalityMap.get(nat) || { nationality: nat, total: 0, valid: 0, expiring: 0, expired: 0 };
+    const natKey = r.nationality_norm || normalizeNationalityKey(r.nationality) || 'CHUA_RO';
+    const natDisplay = normalizeNationalityDisplay(r.nationality) || r.nationality || 'Chưa rõ';
+    const cur = nationalityMap.get(natKey) || {
+      key: natKey,
+      nationality: natDisplay,
+      total: 0,
+      valid: 0,
+      expiring: 0,
+      expired: 0,
+    };
+    if (/[À-ỹ]/.test(natDisplay) && !/[À-ỹ]/.test(cur.nationality)) {
+      cur.nationality = natDisplay;
+    }
     cur.total++;
     if (r.validity_status === 'expiring') cur.expiring++;
     else if (r.validity_status === 'expired') cur.expired++;
     else cur.valid++;
-    nationalityMap.set(nat, cur);
+    nationalityMap.set(natKey, cur);
   }
   const byNationality = Array.from(nationalityMap.values()).sort((a, b) => b.total - a.total);
 

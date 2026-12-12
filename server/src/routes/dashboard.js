@@ -78,6 +78,9 @@ router.get(
       expiringSoonCount: activeResidents.filter((r) => r.validity_status === 'expiring').length,
       expiredCount: activeResidents.filter((r) => r.validity_status === 'expired').length,
       departedCount,
+      validationIssuesCount: enriched.filter((r) => r.has_validation_issues).length,
+      validationErrorCount: enriched.filter((r) => r.validation_error_count > 0).length,
+      validationWarningCount: enriched.filter((r) => r.validation_warning_count > 0 && r.validation_error_count === 0).length,
     };
 
     const byResidenceType = [

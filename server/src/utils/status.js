@@ -1,3 +1,11 @@
+import {
+  normalizeDocNumberKey,
+  normalizeNameKey,
+  normalizeNationalityDisplay,
+  normalizeNationalityKey,
+} from './normalization.js';
+import { validateResidentRecord } from './validation.js';
+
 export const ENTRY_DOC_TYPES = ['Thẻ tạm trú', 'Thị thực', 'Miễn thị thực'];
 
 export const VISA_SYMBOLS = [
@@ -727,7 +735,7 @@ export function normalizeResidentChildrenPayload(
   };
 }
 
-export function enrichResident(row) {
+export function enrichResident(row, { skipValidation = false } = {}) {
   const isForeigner = row.subject_type === 'foreigner';
   const entryDocType = isForeigner ? inferEntryDocType(row) : '';
   const visaSymbol = isForeigner ? normalizeVisaSymbol(row.visa_symbol || inferVisaSymbolFromType(row.visa_type)) : '';
@@ -747,9 +755,16 @@ export function enrichResident(row) {
       : null;
   const isStay60Plus = isForeigner && computedDays !== null && computedDays >= 60;
   const children = parseChildrenJson(row.children_json);
+  const validation = skipValidation
+    ? { issues: [], errorCount: 0, warningCount: 0, hasIssues: false }
+    : validateResidentRecord(enrichedRow);
   return {
     ...enrichedRow,
     area: row.area_name ?? row.area ?? '',
+    id_number_norm: row.id_number_norm || normalizeDocNumberKey(row.id_number),
+    full_name_norm: row.full_name_norm || normalizeNameKey(row.full_name),
+    nationality_norm: row.nationality_norm || normalizeNationalityKey(row.nationality),
+    nationality_display: normalizeNationalityDisplay(row.nationality) || row.nationality || '',
     has_children: Boolean(row.has_children),
     children_count: Number(row.children_count || children.length || 0),
     children,
@@ -758,6 +773,10 @@ export function enrichResident(row) {
     stay_days: isForeigner ? computedDays : null,
     is_stay_60_plus: isStay60Plus,
     age: calculateAge(row.dob),
+    validation_issues: validation.issues,
+    validation_error_count: validation.errorCount,
+    validation_warning_count: validation.warningCount,
+    has_validation_issues: validation.hasIssues,
   };
 }
 

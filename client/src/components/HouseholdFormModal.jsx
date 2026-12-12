@@ -5,6 +5,7 @@ import DateInput from './DateInput.jsx';
 import { apiRequest } from '../api/client.js';
 import { HOUSEHOLD_TYPES } from '../utils/constants.js';
 import { getEditableAreas } from '../utils/format.js';
+import { validateHouseholdRecord } from '../utils/validation.js';
 
 export default function HouseholdFormModal({ user, areas = [], household = null, onClose, onSaved }) {
   const isEdit = Boolean(household?.id);
@@ -126,6 +127,15 @@ export default function HouseholdFormModal({ user, areas = [], household = null,
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    const hhVal = validateHouseholdRecord({
+      ...form,
+      area_id: form.area_id ? Number(form.area_id) : null,
+    });
+    const hardErrs = hhVal.issues.filter((i) => i.severity === 'error');
+    if (hardErrs.length > 0) {
+      setError(hardErrs.map((x) => x.message).join(' • '));
+      return;
+    }
     setSaving(true);
     try {
       const payload = {

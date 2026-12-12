@@ -1,11 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Loader2, Plus, ScanText, Sparkles, Trash2, Upload, X, ZoomIn } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Camera, Loader2, Plus, ScanText, Sparkles, Trash2, Upload, X, ZoomIn } from 'lucide-react';
 import Modal from './Modal.jsx';
 import DateInput from './DateInput.jsx';
 import VisaSymbolSelect from './VisaSymbolSelect.jsx';
 import { apiRequest, apiUpload } from '../api/client.js';
 import { captureVideoFrameAsFile, compressImageFile, isSupportedImageFile } from '../utils/image.js';
 import { parseTd3MrzClient } from '../utils/mrz.js';
+import {
+  makePersonCompositeKey,
+  normalizeDocNumberKey,
+  normalizeGenderDisplay,
+  normalizeNationalityDisplay,
+} from '../utils/normalization.js';
+import { validateResidentRecord } from '../utils/validation.js';
 import {
   DECLARATION_STATUSES,
   ENTRY_DOC_TYPES,
@@ -120,7 +127,64 @@ export default function ResidentFormModal({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [dupCheckState, setDupCheckState] = useState({ exactMatch: null, suspectedMatches: [] });
   const initialSnapshotRef = useRef(JSON.stringify(form));
+
+  const validation = useMemo(() => validateResidentRecord(form), [form]);
+  const visibleIssues = useMemo(() => {
+    if (isEdit || submitAttempted) return validation.issues;
+    // Khi đang nhập mới lần đầu, chỉ hiện lỗi định dạng/logic khi người dùng đã nhập giá trị vào trường đó
+    return validation.issues.filter((iss) => !iss.code.startsWith('MISSING_'));
+  }, [validation.issues, isEdit, submitAttempted]);
+
+  useEffect(() => {
+    const docKey = normalizeDocNumberKey(form.id_number);
+    const natForKey = form.subject_type === 'foreigner' ? form.nationality : 'Việt Nam';
+    const personKey = makePersonCompositeKey(form.full_name, form.dob, natForKey);
+    if (!docKey && !personKey) {
+      setDupCheckState({ exactMatch: null, suspectedMatches: [] });
+      return undefined;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      apiRequest('/residents/check-duplicates', {
+        method: 'POST',
+        body: {
+          excludeId: resident?.id || null,
+          idNumbers: docKey ? [docKey] : [],
+          items: personKey
+            ? [
+                {
+                  id_number: docKey,
+                  full_name: form.full_name,
+                  dob: form.dob,
+                  nationality: natForKey,
+                },
+              ]
+            : [],
+        },
+      })
+        .then((res) => {
+          if (cancelled) return;
+          const exact = docKey ? res?.exactByDocKey?.[docKey] || res?.duplicates?.[docKey] || null : null;
+          const suspectedRaw = personKey ? res?.suspectedByPersonKey?.[personKey] || [] : [];
+          const suspected = suspectedRaw.filter(
+            (m) => (!exact || m.id !== exact.id) && (m.id_number_norm || normalizeDocNumberKey(m.id_number)) !== docKey
+          );
+          setDupCheckState({ exactMatch: exact, suspectedMatches: suspected });
+        })
+        .catch(() => {
+          if (!cancelled) setDupCheckState({ exactMatch: null, suspectedMatches: [] });
+        });
+    }, 380);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [form.id_number, form.full_name, form.dob, form.nationality, form.subject_type, resident?.id]);
 
   // State cho Quét tự động từ ảnh giấy tờ (NNN)
   const [scanImages, setScanImages] = useState([]); // { id, file, previewUrl, name }
@@ -599,9 +663,44 @@ export default function ResidentFormModal({
     }));
   };
 
+  const handleNormalizeFields = () => {
+    setForm((prev) => ({
+      ...prev,
+      id_number: String(prev.id_number || '').trim().replace(/\s+/g, '').toUpperCase(),
+      gender: normalizeGenderDisplay(prev.gender) || prev.gender,
+      nationality:
+        prev.subject_type === 'foreigner'
+          ? normalizeNationalityDisplay(prev.nationality) || prev.nationality
+          : prev.nationality,
+    }));
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setSubmitAttempted(true);
     setError('');
+
+    const hardErrors = validation.issues.filter((i) => i.severity === 'error');
+    if (hardErrors.length > 0) {
+      setError(`Vui lòng sửa ${hardErrors.length} lỗi dữ liệu trước khi lưu: ${hardErrors.map((x) => x.message).join(' • ')}`);
+      return;
+    }
+
+    if (dupCheckState.exactMatch) {
+      setError(
+        `Không thể lưu: Số CCCD/Hộ chiếu "${dupCheckState.exactMatch.id_number}" đã tồn tại trên hệ thống (${dupCheckState.exactMatch.full_name} - ${dupCheckState.exactMatch.area_name}).`
+      );
+      return;
+    }
+
+    if (dupCheckState.suspectedMatches.length > 0) {
+      const m = dupCheckState.suspectedMatches[0];
+      const ok = window.confirm(
+        `Cảnh báo nghi ngờ trùng lặp!\n\nHồ sơ "${m.full_name}" (NS: ${formatDate(m.dob)}, QT: ${m.nationality}, Giấy tờ: ${m.id_number}, Địa bàn: ${m.area_name}) đã có trong hệ thống.\n\nBạn có chắc chắn muốn tiếp tục lưu (ví dụ trường hợp đổi hộ chiếu mới)?`
+      );
+      if (!ok) return;
+    }
+
     setSaving(true);
     try {
       const payload = {
@@ -660,6 +759,64 @@ export default function ResidentFormModal({
       }
     >
       {error ? <div className="alert-box alert-error">{error}</div> : null}
+
+      {dupCheckState.exactMatch ? (
+        <div className="alert-box alert-error" style={{ flexDirection: 'column', gap: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+            <AlertTriangle size={15} /> Trùng chính xác Số CCCD / Hộ chiếu trong hệ thống!
+          </div>
+          <div style={{ fontSize: 12.5 }}>
+            Số giấy tờ <strong>{dupCheckState.exactMatch.id_number}</strong> đã thuộc về hồ sơ{' '}
+            <strong>{dupCheckState.exactMatch.full_name}</strong> ({dupCheckState.exactMatch.area_name || 'Chưa rõ địa bàn'}
+            {dupCheckState.exactMatch.household_name ? ` • ${dupCheckState.exactMatch.household_name}` : ''}).
+          </div>
+        </div>
+      ) : null}
+
+      {dupCheckState.suspectedMatches.length > 0 ? (
+        <div className="alert-box alert-warning" style={{ flexDirection: 'column', gap: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+            <AlertTriangle size={15} /> Nghi ngờ trùng (cùng Họ tên + Ngày sinh + Quốc tịch, khác số giấy tờ)
+          </div>
+          <div style={{ fontSize: 12.5 }}>
+            Phát hiện {dupCheckState.suspectedMatches.length} hồ sơ giống thông tin:{' '}
+            {dupCheckState.suspectedMatches
+              .slice(0, 3)
+              .map((m) => `${m.full_name} (${m.id_number} - ${m.area_name})`)
+              .join('; ')}
+            . Vui lòng kiểm tra trường hợp đổi hộ chiếu mới hoặc gõ nhầm 1 ký tự.
+          </div>
+        </div>
+      ) : null}
+
+      {visibleIssues.length > 0 ? (
+        <div
+          className={`alert-box ${visibleIssues.some((i) => i.severity === 'error') ? 'alert-error' : 'alert-warning'}`}
+          style={{ flexDirection: 'column', gap: 6 }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: 8, flexWrap: 'wrap' }}>
+            <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <AlertTriangle size={15} /> Kiểm tra hợp lệ ({visibleIssues.filter((i) => i.severity === 'error').length} lỗi,{' '}
+              {visibleIssues.filter((i) => i.severity === 'warning').length} cảnh báo)
+            </strong>
+            {visibleIssues.some((i) => i.code.startsWith('UNNORMALIZED_')) ? (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleNormalizeFields}>
+                <Sparkles size={13} /> Chuẩn hóa nhanh
+              </button>
+            ) : null}
+          </div>
+          <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>
+            {visibleIssues.map((iss, idx) => (
+              <li
+                key={`${iss.code}-${idx}`}
+                style={{ color: iss.severity === 'error' ? '#b71c1c' : '#8a4b00', fontWeight: iss.severity === 'error' ? 600 : 500 }}
+              >
+                {iss.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       <div style={{ marginBottom: 16 }}>
         <div className="form-label" style={{ marginBottom: 6 }}>

@@ -1,9 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Briefcase, Download, Edit3, FileSpreadsheet, Globe, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Briefcase,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  GitMerge,
+  Globe,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
 import { apiRequest, downloadCsv } from '../api/client.js';
-import { downloadExcelTemplate } from '../utils/excelImport.js';
+import { downloadExcelTemplate, exportResidentsToXlsx } from '../utils/excelImport.js';
 import Modal from '../components/Modal.jsx';
 import DateInput from '../components/DateInput.jsx';
+import NationalityFilterSelect from '../components/NationalityFilterSelect.jsx';
+import DuplicateScanModal from '../components/DuplicateScanModal.jsx';
 import {
   DECLARATION_STATUSES,
   ENTRY_DOC_TYPES,
@@ -24,10 +37,12 @@ import {
 export default function ForeignerCategoriesPage({
   user,
   areas = [],
+  households = [],
   syncVersion,
   initialCategory = 'ALL',
   initialFilter = null,
   onOpenResident,
+  onEditResident,
   onAddForeigner,
   onOpenExcelImport,
   onMutated,
@@ -35,12 +50,16 @@ export default function ForeignerCategoriesPage({
   const [filters, setFilters] = useState({
     search: '',
     subject_type: 'foreigner',
+    nationality: 'ALL',
+    gender: 'ALL',
+    household_id: 'ALL',
     foreigner_category: initialFilter?.category || initialCategory || 'ALL',
     visa_symbol: 'ALL',
     entry_doc_type: 'ALL',
     work_permit_status: 'ALL',
     area_id: initialFilter?.area_id || 'ALL',
     validity_status: 'ALL',
+    validation_filter: 'ALL',
     stay_duration_group: 'ALL',
     min_days: initialFilter?.stay_60_plus ? '60' : '',
     stay_60_plus: Boolean(initialFilter?.stay_60_plus),
@@ -52,10 +71,20 @@ export default function ForeignerCategoriesPage({
     limit: 20,
   });
   const [summaryCats, setSummaryCats] = useState([]);
-  const [data, setData] = useState({ items: [], total: 0, page: 1, totalPages: 1 });
+  const [data, setData] = useState({
+    items: [],
+    total: 0,
+    page: 1,
+    totalPages: 1,
+    validationCounts: { allIssues: 0, errorOnly: 0, warningOnly: 0 },
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [exportingXlsx, setExportingXlsx] = useState(false);
+  const [nationalityOptions, setNationalityOptions] = useState({ items: [], total: 0 });
+  const [natLoading, setNatLoading] = useState(false);
+  const [dupScanOpen, setDupScanOpen] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState([]);
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
@@ -112,6 +141,30 @@ export default function ForeignerCategoriesPage({
     fetchAll();
   }, [fetchAll, syncVersion]);
 
+  useEffect(() => {
+    let active = true;
+    setNatLoading(true);
+    apiRequest('/residents/nationalities', {
+      params: {
+        subject_type: 'foreigner',
+        area_id: filters.area_id || 'ALL',
+        foreigner_category: filters.foreigner_category || 'ALL',
+      },
+    })
+      .then((res) => {
+        if (active) setNationalityOptions({ items: res?.items || [], total: res?.total || 0 });
+      })
+      .catch(() => {
+        if (active) setNationalityOptions({ items: [], total: 0 });
+      })
+      .finally(() => {
+        if (active) setNatLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [filters.area_id, filters.foreigner_category, syncVersion]);
+
   const updateFilter = (patch) => {
     setFilters((prev) => ({
       ...prev,
@@ -136,6 +189,29 @@ export default function ForeignerCategoriesPage({
       setError(err.message);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    setExportingXlsx(true);
+    setError('');
+    try {
+      const res = await apiRequest('/residents/export', {
+        params: {
+          ...filters,
+          stay_60_plus: filters.stay_60_plus ? 'true' : '',
+          min_days: filters.stay_60_plus ? '60' : filters.min_days || '',
+          format: 'json',
+        },
+      });
+      exportResidentsToXlsx(
+        res?.items || [],
+        filters.stay_60_plus ? 'nguoi-nuoc-ngoai-tu-60-ngay.xlsx' : 'danh-sach-nguoi-nuoc-ngoai.xlsx'
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setExportingXlsx(false);
     }
   };
 
@@ -228,10 +304,28 @@ export default function ForeignerCategoriesPage({
             </>
           ) : null}
           {hasPerm(user, 'export') ? (
-            <button type="button" className="btn btn-secondary" onClick={handleExport} disabled={exporting}>
-              <Download size={16} /> {exporting ? 'Đang xuất...' : 'Xuất CSV'}
-            </button>
+            <>
+              <button type="button" className="btn btn-secondary" onClick={handleExport} disabled={exporting}>
+                <Download size={16} /> {exporting ? 'Đang xuất...' : 'Xuất CSV'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleExportXlsx}
+                disabled={exportingXlsx}
+              >
+                <FileSpreadsheet size={16} /> {exportingXlsx ? 'Đang xuất...' : 'Xuất Excel'}
+              </button>
+            </>
           ) : null}
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setDupScanOpen(true)}
+            title="Quét dữ liệu Người nước ngoài đã lưu để tìm và gộp/xóa hồ sơ trùng"
+          >
+            <GitMerge size={16} /> Rà soát trùng lặp
+          </button>
           {hasPerm(user, 'create') ? (
             <button
               type="button"
@@ -323,6 +417,47 @@ export default function ForeignerCategoriesPage({
             value={filters.search}
             onChange={(e) => updateFilter({ search: e.target.value })}
           />
+        </div>
+
+        <div className="filter-group">
+          <label className="filter-label">Quốc tịch</label>
+          <NationalityFilterSelect
+            value={filters.nationality || 'ALL'}
+            onChange={(val) => updateFilter({ nationality: val })}
+            options={nationalityOptions.items}
+            totalCount={nationalityOptions.total}
+            loading={natLoading}
+          />
+        </div>
+
+        <div className="filter-group">
+          <label className="filter-label">Giới tính</label>
+          <select
+            className="select"
+            value={filters.gender || 'ALL'}
+            onChange={(e) => updateFilter({ gender: e.target.value })}
+          >
+            <option value="ALL">Tất cả</option>
+            <option value="Nam">Nam</option>
+            <option value="Nữ">Nữ</option>
+            <option value="Khác">Khác</option>
+          </select>
+        </div>
+
+        <div className="filter-group">
+          <label className="filter-label">Cơ sở lưu trú</label>
+          <select
+            className="select"
+            value={filters.household_id || 'ALL'}
+            onChange={(e) => updateFilter({ household_id: e.target.value })}
+          >
+            <option value="ALL">Tất cả cơ sở lưu trú</option>
+            {households.map((h) => (
+              <option key={h.id} value={String(h.id)}>
+                [{h.code}] {h.name}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="filter-group">
@@ -491,6 +626,35 @@ export default function ForeignerCategoriesPage({
           />
         </div>
 
+        <div className="filter-group">
+          <label className="filter-label">Rà soát lỗi dữ liệu</label>
+          <select
+            className="select"
+            value={filters.validation_filter || 'ALL'}
+            onChange={(e) => updateFilter({ validation_filter: e.target.value })}
+          >
+            <option value="ALL">Tất cả hồ sơ</option>
+            <option value="all_issues">Có lỗi / Cần rà soát ({data.validationCounts?.allIssues ?? 0})</option>
+            <option value="error">Chỉ lỗi nghiêm trọng ({data.validationCounts?.errorOnly ?? 0})</option>
+            <option value="warning">Có cảnh báo lệch hạn ({data.validationCounts?.warningOnly ?? 0})</option>
+          </select>
+        </div>
+
+        <div style={{ alignSelf: 'flex-end' }}>
+          <button
+            type="button"
+            className={`btn ${filters.validation_filter && filters.validation_filter !== 'ALL' ? 'btn-danger' : 'btn-secondary'}`}
+            onClick={() =>
+              updateFilter({
+                validation_filter:
+                  filters.validation_filter && filters.validation_filter !== 'ALL' ? 'ALL' : 'all_issues',
+              })
+            }
+          >
+            <AlertTriangle size={14} /> Hồ sơ lỗi ({data.validationCounts?.allIssues ?? 0})
+          </button>
+        </div>
+
         <div style={{ alignSelf: 'flex-end' }}>
           <button
             type="button"
@@ -499,12 +663,16 @@ export default function ForeignerCategoriesPage({
               setFilters({
                 search: '',
                 subject_type: 'foreigner',
+                nationality: 'ALL',
+                gender: 'ALL',
+                household_id: 'ALL',
                 foreigner_category: 'ALL',
                 visa_symbol: 'ALL',
                 entry_doc_type: 'ALL',
                 work_permit_status: 'ALL',
                 area_id: 'ALL',
                 validity_status: 'ALL',
+                validation_filter: 'ALL',
                 stay_duration_group: 'ALL',
                 min_days: '',
                 stay_60_plus: false,
@@ -604,8 +772,34 @@ export default function ForeignerCategoriesPage({
                     <td>
                       <div style={{ fontWeight: 700, color: '#1B5E20' }}>{r.full_name}</div>
                       <div style={{ fontSize: 11.5, color: '#546858', display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <Globe size={12} /> {r.nationality} • {formatDate(r.dob)}
+                        <Globe size={12} /> {r.nationality_display || r.nationality} • {r.gender} • {formatDate(r.dob)}
                       </div>
+                      {r.has_validation_issues ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
+                          {(r.validation_issues || []).map((iss, idx) => (
+                            <span
+                              key={`${iss.code}-${idx}`}
+                              className={`badge ${iss.severity === 'error' ? 'badge-danger' : 'badge-warning'}`}
+                              style={{ fontSize: 10.5, whiteSpace: 'normal', textAlign: 'left' }}
+                            >
+                              {iss.severity === 'error' ? '✕' : '⚠'} {iss.message}
+                            </span>
+                          ))}
+                          {canEdit && onEditResident ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              style={{ padding: '2px 7px', fontSize: 10.5 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onEditResident(r);
+                              }}
+                            >
+                              <Edit3 size={11} /> Sửa ngay
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </td>
                     <td>
                       <span className="badge badge-foreigner">{r.foreigner_category || 'Chưa phân'}</span>
@@ -732,7 +926,8 @@ export default function ForeignerCategoriesPage({
 
         <div className="table-footer">
           <div style={{ fontSize: 12.5, color: '#546858' }}>
-            Hiển thị <strong>{data.items.length}</strong> / <strong>{data.total}</strong> người nước ngoài
+            Tổng kết quả khớp: <strong style={{ color: '#1B5E20' }}>{data.total}</strong> người nước ngoài (đang hiển thị{' '}
+            <strong>{data.items.length}</strong>)
           </div>
           <div className="pagination">
             <button
@@ -868,6 +1063,20 @@ export default function ForeignerCategoriesPage({
             </div>
           </form>
         </Modal>
+      ) : null}
+
+      {dupScanOpen ? (
+        <DuplicateScanModal
+          mode="residents"
+          user={user}
+          areaId={filters.area_id || 'ALL'}
+          subjectType="foreigner"
+          onClose={() => setDupScanOpen(false)}
+          onResolved={() => {
+            fetchAll();
+            if (onMutated) onMutated();
+          }}
+        />
       ) : null}
     </div>
   );

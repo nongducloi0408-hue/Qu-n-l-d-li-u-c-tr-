@@ -1,5 +1,11 @@
 import { execScript, execute, isPostgres, queryAll, runTransaction } from './adapter.js';
 import {
+  normalizeDocNumberKey,
+  normalizeNameKey,
+  normalizeNationalityKey,
+  normalizeTextKey,
+} from '../utils/normalization.js';
+import {
   computeStoredStayFields,
   inferEntryDocType,
   inferForeignerCategory,
@@ -30,6 +36,9 @@ async function ensureColumns() {
     { name: 'checkout_by', def: "TEXT DEFAULT ''" },
     { name: 'stay_days', def: 'INTEGER DEFAULT NULL' },
     { name: 'is_stay_60_plus', def: pg ? 'BOOLEAN NOT NULL DEFAULT FALSE' : 'BOOLEAN NOT NULL DEFAULT 0' },
+    { name: 'id_number_norm', def: "TEXT DEFAULT ''" },
+    { name: 'full_name_norm', def: "TEXT DEFAULT ''" },
+    { name: 'nationality_norm', def: "TEXT DEFAULT ''" },
   ];
 
   const householdExtraCols = [
@@ -49,6 +58,8 @@ async function ensureColumns() {
     { name: 'registered_date', def: 'TEXT DEFAULT NULL' },
     { name: 'locked_date', def: 'TEXT DEFAULT NULL' },
     { name: 'status', def: "TEXT NOT NULL DEFAULT 'Đang hoạt động'" },
+    { name: 'name_norm', def: "TEXT DEFAULT ''" },
+    { name: 'address_norm', def: "TEXT DEFAULT ''" },
   ];
 
   if (pg) {
@@ -89,6 +100,86 @@ async function ensureColumns() {
   await execScript('CREATE INDEX IF NOT EXISTS idx_households_name ON households(name);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_households_lower_name ON households(lower(name));');
   await execScript('CREATE INDEX IF NOT EXISTS idx_households_status ON households(status);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_id_norm ON residents(id_number_norm);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_person_norm ON residents(full_name_norm, dob, nationality_norm);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_nat_norm ON residents(subject_type, nationality_norm);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_gender ON residents(gender);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_households_name_norm ON households(name_norm);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_households_addr_norm ON households(address_norm);');
+
+  // Đồng bộ các cột khóa chuẩn hóa (*_norm) cho dữ liệu nhân khẩu & cơ sở lưu trú hiện có
+  const missingNormRes = await queryAll(
+    `SELECT id, id_number, full_name, nationality, subject_type, id_number_norm, full_name_norm, nationality_norm
+     FROM residents
+     WHERE id_number_norm IS NULL OR id_number_norm = ''
+        OR full_name_norm IS NULL OR full_name_norm = ''
+        OR (nationality IS NOT NULL AND nationality != '' AND (nationality_norm IS NULL OR nationality_norm = ''))`
+  );
+  if (missingNormRes.length > 0) {
+    await runTransaction(async () => {
+      const updates = [];
+      for (const r of missingNormRes) {
+        const idNorm = normalizeDocNumberKey(r.id_number);
+        const nameNorm = normalizeNameKey(r.full_name);
+        const natNorm = normalizeNationalityKey(
+          r.nationality || (r.subject_type === 'vietnamese' ? 'Việt Nam' : '')
+        );
+        if (
+          idNorm !== (r.id_number_norm || '') ||
+          nameNorm !== (r.full_name_norm || '') ||
+          natNorm !== (r.nationality_norm || '')
+        ) {
+          updates.push({ id: Number(r.id), idNorm, nameNorm, natNorm });
+        }
+      }
+      if (pg && updates.length > 0) {
+        const CHUNK = 200;
+        for (let i = 0; i < updates.length; i += CHUNK) {
+          const batch = updates.slice(i, i + CHUNK);
+          const tuples = batch.map(() => '(CAST(? AS INTEGER), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT))').join(', ');
+          const params = [];
+          for (const u of batch) {
+            params.push(u.id, u.idNorm, u.nameNorm, u.natNorm);
+          }
+          await execute(
+            `UPDATE residents AS r
+             SET id_number_norm = v.id_norm, full_name_norm = v.name_norm, nationality_norm = v.nat_norm
+             FROM (VALUES ${tuples}) AS v(id, id_norm, name_norm, nat_norm)
+             WHERE r.id = v.id`,
+            params
+          );
+        }
+      } else {
+        for (const u of updates) {
+          await execute(
+            'UPDATE residents SET id_number_norm = ?, full_name_norm = ?, nationality_norm = ? WHERE id = ?',
+            [u.idNorm, u.nameNorm, u.natNorm, u.id]
+          );
+        }
+      }
+    });
+  }
+
+  const missingNormHh = await queryAll(
+    `SELECT id, name, address, name_norm, address_norm
+     FROM households
+     WHERE name_norm IS NULL OR name_norm = '' OR address_norm IS NULL OR address_norm = ''`
+  );
+  if (missingNormHh.length > 0) {
+    await runTransaction(async () => {
+      for (const h of missingNormHh) {
+        const nameNorm = normalizeTextKey(h.name);
+        const addrNorm = normalizeTextKey(h.address);
+        if (nameNorm !== (h.name_norm || '') || addrNorm !== (h.address_norm || '')) {
+          await execute('UPDATE households SET name_norm = ?, address_norm = ? WHERE id = ?', [
+            nameNorm,
+            addrNorm,
+            h.id,
+          ]);
+        }
+      }
+    });
+  }
 
   // Tự động phân loại Diện 1..4 cho các hồ sơ người nước ngoài cũ chưa có foreigner_category
   const missingCatRows = await queryAll(

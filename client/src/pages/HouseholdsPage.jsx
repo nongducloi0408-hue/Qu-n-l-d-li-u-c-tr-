@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowUpDown, Download, Edit3, FileSpreadsheet, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { ArrowUpDown, Download, Edit3, FileSpreadsheet, GitMerge, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { apiRequest, downloadCsv } from '../api/client.js';
 import Modal from '../components/Modal.jsx';
+import DuplicateScanModal from '../components/DuplicateScanModal.jsx';
 import { HOUSEHOLD_TYPES } from '../utils/constants.js';
 import { downloadCsltExcelTemplate } from '../utils/excelImport.js';
 import { formatDate, getEditableAreas, hasPerm } from '../utils/format.js';
@@ -29,6 +30,7 @@ export default function HouseholdsPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [dupScanOpen, setDupScanOpen] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState([]);
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
@@ -181,6 +183,14 @@ export default function HouseholdsPage({
               <Download size={16} /> {exporting ? 'Đang xuất...' : 'Xuất CSV'}
             </button>
           ) : null}
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setDupScanOpen(true)}
+            title="Quét toàn bộ cơ sở lưu trú đã lưu để tìm và gộp/xóa bản trùng lặp"
+          >
+            <GitMerge size={16} /> Rà soát trùng lặp
+          </button>
           {hasPerm(user, 'create') ? (
             <button type="button" className="btn btn-primary" onClick={() => onAddHousehold()}>
               <Plus size={16} /> Thêm hộ / cơ sở
@@ -527,6 +537,19 @@ export default function HouseholdsPage({
             </div>
           </form>
         </Modal>
+      ) : null}
+
+      {dupScanOpen ? (
+        <DuplicateScanModal
+          mode="households"
+          user={user}
+          areaId={filters.area_id || 'ALL'}
+          onClose={() => setDupScanOpen(false)}
+          onResolved={() => {
+            fetchHouseholds();
+            if (onMutated) onMutated();
+          }}
+        />
       ) : null}
     </div>
   );
