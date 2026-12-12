@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
-import { closeDb, execute, queryOne, runTransaction } from './adapter.js';
+import { closeDb, execute, isPostgres, queryOne, runTransaction } from './adapter.js';
+const toDbBool = (val) => (isPostgres() ? Boolean(val) : val ? 1 : 0);
 import { createSchema, dropAllTables } from './schema.js';
 import {
   normalizeDocNumberKey,
@@ -7,7 +8,12 @@ import {
   normalizeNationalityKey,
   normalizeTextKey,
 } from '../utils/normalization.js';
-import { getNowTimestamp, inferForeignerCategory } from '../utils/status.js';
+import {
+  computeStoredStayFields,
+  getNowTimestamp,
+  getTodayIso,
+  inferForeignerCategory,
+} from '../utils/status.js';
 
 function offsetDays(days) {
   const d = new Date();
@@ -621,9 +627,15 @@ export async function seedDatabase({ reset = false } = {}) {
     ];
 
     const residentIds = [];
+    const todayIso = getTodayIso();
     for (const r of residentsData) {
       const hh = householdMap[r.hh];
       const natVal = r.subject_type === 'foreigner' ? r.nationality : 'Việt Nam';
+      const systemEntryDate = todayIso;
+      const stayComputed = computeStoredStayFields({
+        ...r,
+        system_entry_date: systemEntryDate,
+      });
       const res = await execute(
         `INSERT INTO residents (
           subject_type, household_id, full_name, dob, gender, id_type, id_number, phone,
@@ -633,8 +645,9 @@ export async function seedDatabase({ reset = false } = {}) {
           entry_date, entry_port, sponsor_name, sponsor_phone, declaration_status,
           job_position, workplace, workplace_address, work_permit_status, foreigner_category,
           id_number_norm, full_name_norm, nationality_norm,
+          system_entry_date, stay_days, is_stay_60_plus,
           created_by, updated_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           r.subject_type,
           hh.id,
@@ -674,6 +687,9 @@ export async function seedDatabase({ reset = false } = {}) {
           normalizeDocNumberKey(r.id_number),
           normalizeNameKey(r.full_name),
           normalizeNationalityKey(natVal),
+          systemEntryDate,
+          stayComputed.stay_days,
+          toDbBool(stayComputed.is_stay_60_plus),
           adminId,
           adminId,
           now,

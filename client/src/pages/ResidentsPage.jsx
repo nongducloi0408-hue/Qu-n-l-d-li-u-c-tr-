@@ -715,6 +715,11 @@ export default function ResidentsPage({
                 </th>
                 <th>Trẻ em ở cùng</th>
                 {currentSubject !== 'vietnamese' ? (
+                  <th className="sortable" onClick={() => toggleSort('system_entry_date')}>
+                    Ngày nhập máy <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
+                  </th>
+                ) : null}
+                {currentSubject !== 'vietnamese' ? (
                   <th className="sortable" onClick={() => toggleSort('stay_duration_days')}>
                     Số ngày cư trú (NNN) <ArrowUpDown size={13} style={{ verticalAlign: 'middle' }} />
                   </th>
@@ -733,7 +738,7 @@ export default function ResidentsPage({
                 <tr>
                   <td
                     colSpan={
-                      (showSelectCol ? 1 : 0) + (currentSubject !== 'vietnamese' ? 11 : 9)
+                      (showSelectCol ? 1 : 0) + (currentSubject !== 'vietnamese' ? 12 : 9)
                     }
                     style={{ textAlign: 'center', padding: 26, color: '#647868' }}
                   >
@@ -744,7 +749,7 @@ export default function ResidentsPage({
                 <tr>
                   <td
                     colSpan={
-                      (showSelectCol ? 1 : 0) + (currentSubject !== 'vietnamese' ? 11 : 9)
+                      (showSelectCol ? 1 : 0) + (currentSubject !== 'vietnamese' ? 12 : 9)
                     }
                     style={{ textAlign: 'center', padding: 26, color: '#647868' }}
                   >
@@ -879,6 +884,11 @@ export default function ResidentsPage({
                         )}
                       </td>
                       {currentSubject !== 'vietnamese' ? (
+                        <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                          {r.system_entry_date ? formatDate(r.system_entry_date) : '—'}
+                        </td>
+                      ) : null}
+                      {currentSubject !== 'vietnamese' ? (
                         <td>
                           {r.subject_type === 'foreigner' &&
                           r.stay_duration_days !== null &&
@@ -908,6 +918,12 @@ export default function ResidentsPage({
                                 >
                                   {r.stay_duration_group_short}
                                 </span>
+                              ) : null}
+                              {r.stay_duration_elapsed_days !== null &&
+                              r.stay_duration_elapsed_days !== undefined ? (
+                                <div style={{ fontSize: 10.5, color: '#2b4731', marginTop: 2 }}>
+                                  Đã ở: {r.stay_duration_elapsed_days} ngày
+                                </div>
                               ) : null}
                             </div>
                           ) : (

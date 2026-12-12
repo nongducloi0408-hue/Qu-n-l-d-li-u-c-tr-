@@ -1242,7 +1242,7 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
                   <th>Quốc tịch / Hộ chiếu</th>
                   <th>Ký hiệu &amp; Giấy tờ NNN</th>
                   <th>Địa bàn / Cơ sở</th>
-                  <th>Ngày đến → Hạn địa bàn</th>
+                  <th>Ngày nhập máy / Hạn</th>
                   <th>Số ngày cư trú</th>
                   <th>Tình trạng hạn</th>
                 </tr>
@@ -1295,9 +1295,15 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
                           {r.household_name || r.address}
                         </div>
                       </td>
-                      <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                        {formatDate(r.registration_date)} →{' '}
-                        {r.expiry_date ? formatDate(r.expiry_date) : 'Hiện tại'}
+                      <td style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
+                        <div>
+                          <strong>Nhập máy:</strong>{' '}
+                          {r.system_entry_date ? formatDate(r.system_entry_date) : '—'}
+                        </div>
+                        <div style={{ color: '#546858' }}>
+                          Đến → Hạn: {formatDate(r.registration_date)} →{' '}
+                          {r.expiry_date ? formatDate(r.expiry_date) : 'Hiện tại'}
+                        </div>
                       </td>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
@@ -1311,6 +1317,11 @@ export default function ReportsPage({ user, areas = [], syncVersion, onOpenResid
                           ) : null}
                         </div>
                         <div style={{ fontSize: 11, color: '#546858' }}>{r.stay_duration_ymd_label}</div>
+                        {r.stay_duration_elapsed_days !== null && r.stay_duration_elapsed_days !== undefined ? (
+                          <div style={{ fontSize: 10.5, color: '#2b4731' }}>
+                            Đã ở thực tế: {r.stay_duration_elapsed_days} ngày
+                          </div>
+                        ) : null}
                       </td>
                       <td>
                         <span className={getValidityBadgeClass(r.validity_status)}>{r.validity_label}</span>

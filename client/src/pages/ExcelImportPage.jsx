@@ -1314,6 +1314,7 @@ export default function ExcelImportPage({
                     <th>GT</th>
                     <th>QT</th>
                     <th>Số hộ chiếu / CCCD</th>
+                    <th>Ngày nhập máy</th>
                     <th>Ngày đến</th>
                     <th>Dự kiến CSLT</th>
                     <th>Ngày đi thực tế</th>
@@ -1330,7 +1331,7 @@ export default function ExcelImportPage({
                 <tbody>
                   {pagedPreview.length === 0 ? (
                     <tr>
-                      <td colSpan={18} className="empty-state">
+                      <td colSpan={19} className="empty-state">
                         Không có dòng nào phù hợp với bộ lọc xem trước.
                       </td>
                     </tr>
@@ -1414,6 +1415,11 @@ export default function ExcelImportPage({
                           {renderCellWithErr(item, 'id_number', <code>{r.id_number}</code>)}
                           {renderCellWithErr(
                             item,
+                            'system_entry_date',
+                            r.system_entry_date ? formatDate(r.system_entry_date) : ''
+                          )}
+                          {renderCellWithErr(
+                            item,
                             'registration_date',
                             r.registration_date ? formatDate(r.registration_date) : ''
                           )}
@@ -1428,6 +1434,7 @@ export default function ExcelImportPage({
                             {isForeigner && item.stayDuration ? (
                               <div className="table-sub" style={{ color: '#1b5e20', fontWeight: 600 }}>
                                 {item.stayDuration.days} ngày • {item.stayDuration.group?.shortLabel}
+                                {item.stayDuration.days >= 60 ? ' (≥ 60 ngày)' : ''}
                               </div>
                             ) : null}
                             {item.cellErrors?.expiry_date ? (

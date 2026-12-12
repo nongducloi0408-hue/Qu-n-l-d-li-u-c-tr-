@@ -7,9 +7,12 @@ import {
 } from '../utils/normalization.js';
 import {
   computeStoredStayFields,
+  extractDateIsoFromValue,
+  getTodayIso,
   inferEntryDocType,
   inferForeignerCategory,
   inferVisaSymbolFromType,
+  normalizeDateToIso,
 } from '../utils/status.js';
 
 async function ensureColumns() {
@@ -39,6 +42,7 @@ async function ensureColumns() {
     { name: 'id_number_norm', def: "TEXT DEFAULT ''" },
     { name: 'full_name_norm', def: "TEXT DEFAULT ''" },
     { name: 'nationality_norm', def: "TEXT DEFAULT ''" },
+    { name: 'system_entry_date', def: 'TEXT DEFAULT NULL' },
   ];
 
   const householdExtraCols = [
@@ -104,6 +108,7 @@ async function ensureColumns() {
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_person_norm ON residents(full_name_norm, dob, nationality_norm);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_nat_norm ON residents(subject_type, nationality_norm);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_residents_gender ON residents(gender);');
+  await execScript('CREATE INDEX IF NOT EXISTS idx_residents_system_entry_date ON residents(system_entry_date);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_households_name_norm ON households(name_norm);');
   await execScript('CREATE INDEX IF NOT EXISTS idx_households_addr_norm ON households(address_norm);');
 
@@ -211,9 +216,48 @@ async function ensureColumns() {
     }
   }
 
-  // Tự động đồng bộ tính lại stay_days và is_stay_60_plus cho toàn bộ hồ sơ Người nước ngoài cũ khi khởi động
+  // Backfill Ngày nhập máy (system_entry_date) cho hồ sơ cũ dựa trên ngày của created_at (fallback registration_date)
+  const missingEntryDateRows = await queryAll(
+    `SELECT id, system_entry_date, created_at, registration_date
+     FROM residents
+     WHERE system_entry_date IS NULL OR system_entry_date = ''`
+  );
+  if (missingEntryDateRows.length > 0) {
+    const fallbackToday = getTodayIso();
+    const entryUpdates = missingEntryDateRows.map((r) => ({
+      id: Number(r.id),
+      dt: extractDateIsoFromValue(r.created_at) || normalizeDateToIso(r.registration_date) || fallbackToday,
+    }));
+    await runTransaction(async () => {
+      if (pg) {
+        const CHUNK = 200;
+        for (let i = 0; i < entryUpdates.length; i += CHUNK) {
+          const batch = entryUpdates.slice(i, i + CHUNK);
+          const tuples = batch.map(() => '(CAST(? AS INTEGER), CAST(? AS TEXT))').join(', ');
+          const params = [];
+          for (const u of batch) {
+            params.push(u.id, u.dt);
+          }
+          await execute(
+            `UPDATE residents AS r
+             SET system_entry_date = v.dt
+             FROM (VALUES ${tuples}) AS v(id, dt)
+             WHERE r.id = v.id`,
+            params
+          );
+        }
+      } else {
+        for (const u of entryUpdates) {
+          await execute('UPDATE residents SET system_entry_date = ? WHERE id = ?', [u.dt, u.id]);
+        }
+      }
+    });
+  }
+
+  // Tự động đồng bộ tính lại stay_days và is_stay_60_plus cho toàn bộ hồ sơ Người nước ngoài theo Ngày nhập máy
   const foreignerStayRows = await queryAll(
-    `SELECT id, subject_type, registration_date, entry_date, expiry_date, residence_status, stay_days, is_stay_60_plus
+    `SELECT id, subject_type, system_entry_date, created_at, registration_date, entry_date,
+            actual_departure_date, expected_stay_duration, expiry_date, residence_status, stay_days, is_stay_60_plus
      FROM residents
      WHERE subject_type = 'foreigner'`
   );
@@ -224,7 +268,7 @@ async function ensureColumns() {
     const curFlag = Boolean(r.is_stay_60_plus);
     if (curDays !== computed.stay_days || curFlag !== computed.is_stay_60_plus) {
       toSyncStay.push({
-        id: r.id,
+        id: Number(r.id),
         stay_days: computed.stay_days,
         is_stay_60_plus: pg ? computed.is_stay_60_plus : computed.is_stay_60_plus ? 1 : 0,
       });
@@ -232,12 +276,33 @@ async function ensureColumns() {
   }
   if (toSyncStay.length > 0) {
     await runTransaction(async () => {
-      for (const item of toSyncStay) {
-        await execute('UPDATE residents SET stay_days = ?, is_stay_60_plus = ? WHERE id = ?', [
-          item.stay_days,
-          item.is_stay_60_plus,
-          item.id,
-        ]);
+      if (pg) {
+        const CHUNK = 200;
+        for (let i = 0; i < toSyncStay.length; i += CHUNK) {
+          const batch = toSyncStay.slice(i, i + CHUNK);
+          const tuples = batch
+            .map(() => '(CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS BOOLEAN))')
+            .join(', ');
+          const params = [];
+          for (const item of batch) {
+            params.push(item.id, item.stay_days, item.is_stay_60_plus);
+          }
+          await execute(
+            `UPDATE residents AS r
+             SET stay_days = v.stay_days, is_stay_60_plus = v.is_stay_60_plus
+             FROM (VALUES ${tuples}) AS v(id, stay_days, is_stay_60_plus)
+             WHERE r.id = v.id`,
+            params
+          );
+        }
+      } else {
+        for (const item of toSyncStay) {
+          await execute('UPDATE residents SET stay_days = ?, is_stay_60_plus = ? WHERE id = ?', [
+            item.stay_days,
+            item.is_stay_60_plus,
+            item.id,
+          ]);
+        }
       }
     });
   }
@@ -375,6 +440,7 @@ export async function createSchema() {
       checkout_by TEXT DEFAULT '',
       stay_days INTEGER DEFAULT NULL,
       is_stay_60_plus ${pg ? 'BOOLEAN NOT NULL DEFAULT FALSE' : 'BOOLEAN NOT NULL DEFAULT 0'},
+      system_entry_date TEXT DEFAULT NULL,
 
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,

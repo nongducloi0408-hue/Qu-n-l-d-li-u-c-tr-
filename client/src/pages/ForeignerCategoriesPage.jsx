@@ -738,6 +738,7 @@ export default function ForeignerCategoriesPage({
                 <th>GPLĐ</th>
                 <th>Địa bàn / Bảo lãnh</th>
                 <th>Trẻ em ở cùng</th>
+                <th>Ngày nhập máy</th>
                 <th>Số ngày cư trú</th>
                 <th>Mốc hạn</th>
                 <th>Trạng thái</th>
@@ -746,13 +747,13 @@ export default function ForeignerCategoriesPage({
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 12 : 11} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 13 : 12} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
                     Đang tải danh sách phân loại 04 diện...
                   </td>
                 </tr>
               ) : data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={showSelectCol ? 12 : 11} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
+                  <td colSpan={showSelectCol ? 13 : 12} style={{ textAlign: 'center', padding: 24, color: '#647868' }}>
                     Chưa có hồ sơ người nước ngoài thuộc diện đang lọc.
                   </td>
                 </tr>
@@ -879,6 +880,9 @@ export default function ForeignerCategoriesPage({
                         <span className="badge badge-neutral">Không</span>
                       )}
                     </td>
+                    <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                      {r.system_entry_date ? formatDate(r.system_entry_date) : '—'}
+                    </td>
                     <td>
                       {r.stay_duration_days !== null && r.stay_duration_days !== undefined ? (
                         <div>
@@ -899,6 +903,12 @@ export default function ForeignerCategoriesPage({
                           <div style={{ fontSize: 11, color: '#546858' }}>
                             {r.stay_duration_ymd_short || r.stay_duration_ymd_label}
                           </div>
+                          {r.stay_duration_elapsed_days !== null &&
+                          r.stay_duration_elapsed_days !== undefined ? (
+                            <div style={{ fontSize: 10.5, color: '#2b4731' }}>
+                              Đã ở: {r.stay_duration_elapsed_days} ngày
+                            </div>
+                          ) : null}
                         </div>
                       ) : (
                         '—'

@@ -4,7 +4,7 @@ import {
   normalizeNationalityDisplay,
   normalizeNationalityKey,
 } from './normalization.js';
-import { validateResidentRecord } from './validation.js';
+import { resolveExpectedEndDateIso, validateResidentRecord } from './validation.js';
 
 export const ENTRY_DOC_TYPES = ['Thẻ tạm trú', 'Thị thực', 'Miễn thị thực'];
 
@@ -287,16 +287,43 @@ export function computeForeignerStayDuration(resident) {
       stay_duration_group_short: '',
       stay_duration_start: null,
       stay_duration_end: null,
+      stay_duration_end_kind: null,
       stay_duration_used_today: false,
       stay_duration_elapsed_days: null,
     };
   }
 
-  const startIso = normalizeDateToIso(resident.registration_date) || normalizeDateToIso(resident.entry_date);
+  const startIso = resolveSystemEntryDate(resident) || getTodayIso();
   const todayIso = getTodayIso();
-  const explicitEndIso = normalizeDateToIso(resident.expiry_date);
+  const regOrStartIso = normalizeDateToIso(resident.registration_date) || startIso;
+  const actualEndIso = normalizeDateToIso(resident.actual_departure_date);
+  const expectedEndIso = resolveExpectedEndDateIso(resident.expected_stay_duration, regOrStartIso);
+  const expiryEndIso = normalizeDateToIso(resident.expiry_date);
+
+  let explicitEndIso = null;
+  let endKind = null;
+  if (actualEndIso) {
+    explicitEndIso = actualEndIso;
+    endKind = 'actual_departure';
+  } else if (expectedEndIso) {
+    explicitEndIso = expectedEndIso;
+    endKind = 'expected_stay';
+  } else if (expiryEndIso) {
+    explicitEndIso = expiryEndIso;
+    endKind = 'expiry_date';
+  }
+
   const usedToday = !explicitEndIso && resident.residence_status !== 'Đã chuyển đi';
   const endIso = explicitEndIso || (usedToday ? todayIso : null);
+  if (usedToday) endKind = 'today';
+
+  const elapsedEndIso =
+    resident.residence_status === 'Đã chuyển đi' && actualEndIso && actualEndIso < todayIso
+      ? actualEndIso
+      : todayIso;
+  const elapsedDays = startIso
+    ? Math.max(0, Math.round((isoToUtcMs(elapsedEndIso) - isoToUtcMs(startIso)) / 86400000))
+    : null;
 
   if (!startIso || !endIso) {
     return {
@@ -309,18 +336,15 @@ export function computeForeignerStayDuration(resident) {
       stay_duration_group_short: '',
       stay_duration_start: startIso || null,
       stay_duration_end: endIso || null,
+      stay_duration_end_kind: endKind,
       stay_duration_used_today: usedToday,
-      stay_duration_elapsed_days: null,
+      stay_duration_elapsed_days: elapsedDays,
     };
   }
 
   const diffDays = Math.max(0, Math.round((isoToUtcMs(endIso) - isoToUtcMs(startIso)) / 86400000));
   const ymd = calcCalendarYmd(startIso, endIso);
   const group = classifyForeignerStayGroup(diffDays);
-  const elapsedDays =
-    resident.residence_status !== 'Đã chuyển đi' && startIso <= todayIso
-      ? Math.max(0, Math.round((isoToUtcMs(todayIso) - isoToUtcMs(startIso)) / 86400000))
-      : null;
 
   return {
     stay_duration_days: diffDays,
@@ -332,6 +356,7 @@ export function computeForeignerStayDuration(resident) {
     stay_duration_group_short: group?.shortLabel || '',
     stay_duration_start: startIso,
     stay_duration_end: endIso,
+    stay_duration_end_kind: endKind,
     stay_duration_used_today: usedToday,
     stay_duration_elapsed_days: elapsedDays,
   };
@@ -453,6 +478,29 @@ export function inferForeignerCategory({
   }
 
   return hasSponsor ? 'Diện 1' : 'Diện 4';
+}
+
+export function extractDateIsoFromValue(val) {
+  if (!val) return null;
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return null;
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return normalizeDateToIso(val);
+}
+
+export function resolveSystemEntryDate(resident) {
+  if (!resident) return null;
+  return (
+    extractDateIsoFromValue(resident.system_entry_date) ||
+    extractDateIsoFromValue(resident.created_at) ||
+    normalizeDateToIso(resident.registration_date) ||
+    normalizeDateToIso(resident.entry_date) ||
+    null
+  );
 }
 
 export function getTodayIso() {
@@ -739,8 +787,10 @@ export function enrichResident(row, { skipValidation = false } = {}) {
   const isForeigner = row.subject_type === 'foreigner';
   const entryDocType = isForeigner ? inferEntryDocType(row) : '';
   const visaSymbol = isForeigner ? normalizeVisaSymbol(row.visa_symbol || inferVisaSymbolFromType(row.visa_type)) : '';
+  const resolvedSystemEntryDate = resolveSystemEntryDate(row);
   const enrichedRow = {
     ...row,
+    system_entry_date: resolvedSystemEntryDate,
     entry_doc_type: entryDocType,
     visa_symbol: visaSymbol,
     visa_issue_date: row.visa_issue_date || null,

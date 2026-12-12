@@ -77,6 +77,11 @@ export const STANDARD_FIELD_DEFS = [
     ],
   },
   {
+    key: 'system_entry_date',
+    label: 'Ngày nhập máy',
+    aliases: ['ngay nhap may', 'ngay nhap he thong', 'system entry date'],
+  },
+  {
     key: 'registration_date',
     label: 'Ngày đến',
     aliases: ['ngay den', 'ngay dang ky', 'ngay khai bao', 'registration date', 'arrival date'],
@@ -1302,6 +1307,11 @@ export function validateAndBuildPreviewRows({
       warnings.push(`Chuẩn hóa quốc tịch: "${rawNatCell}" → "${detected.nationality}"`);
     }
 
+    const sysEntryParsed = normalizeExcelDate(getCell('system_entry_date'));
+    if (!sysEntryParsed.valid) {
+      cellErrors.system_entry_date = `Ngày nhập máy "${sysEntryParsed.raw}" sai định dạng`;
+    }
+
     const regParsed = normalizeExcelDate(getCell('registration_date'));
     if (!regParsed.valid) {
       cellErrors.registration_date = `Ngày đến "${regParsed.raw}" sai định dạng`;
@@ -1318,6 +1328,7 @@ export function validateAndBuildPreviewRows({
     }
 
     const expectedInfo = parseExpectedStayDurationInfo(getCell('expected_stay_duration'));
+    const systemEntryDateIso = sysEntryParsed.iso || getTodayIso();
     const regDateIso = regParsed.iso || expectedInfo.rangeStartIso || getTodayIso();
     let expiryDateIso = expiryParsed.iso || expectedInfo.rangeEndIso || '';
     if (!expiryDateIso && expectedInfo.days !== null && regDateIso) {
@@ -1405,21 +1416,13 @@ export function validateAndBuildPreviewRows({
     let stayDuration = null;
     if (subjectType === 'foreigner') {
       stayDuration = computeForeignerStayDurationClient({
+        system_entry_date: systemEntryDateIso,
         registration_date: regDateIso,
+        actual_departure_date: actualDepParsed.iso || null,
+        expected_stay_duration: expectedInfo.text,
         expiry_date: expiryDateIso,
         residence_status: 'Đang cư trú',
       });
-      if (!stayDuration && expectedInfo.days !== null) {
-        const grp = classifyForeignerStayGroupClient(expectedInfo.days);
-        stayDuration = {
-          days: expectedInfo.days,
-          ymd: { fullLabel: `${expectedInfo.days} ngày`, shortLabel: `${expectedInfo.days} ngày` },
-          group: grp,
-          startIso: regDateIso,
-          endIso: expiryDateIso || regDateIso,
-          usedToday: false,
-        };
-      }
     }
 
     const record = {
@@ -1437,6 +1440,7 @@ export function validateAndBuildPreviewRows({
       address: fullAddress,
       residence_type: residenceType,
       residence_status: 'Đang cư trú',
+      system_entry_date: systemEntryDateIso,
       registration_date: regDateIso,
       expiry_date: expiryDateIso,
       expected_stay_duration: expectedInfo.text,
@@ -1955,6 +1959,7 @@ export function exportResidentsToXlsx(rows = [], filename = 'danh-sach-nhan-khau
     'Địa chỉ cư trú',
     'Loại cư trú',
     'Trạng thái cư trú',
+    'Ngày nhập máy',
     'Ngày đến / ĐK',
     'Ngày hết hạn tạm trú',
     'Diện NNN',
@@ -1962,7 +1967,8 @@ export function exportResidentsToXlsx(rows = [], filename = 'danh-sach-nhan-khau
     'Ký hiệu thị thực',
     'Số thị thực / TRC',
     'Hạn thị thực / TRC',
-    'Số ngày cư trú (NNN)',
+    'Số ngày cư trú (Từ Ngày nhập máy)',
+    'Số ngày đã ở thực tế',
     'Tình trạng hạn',
     'Cảnh báo / Lỗi rà soát',
   ];
@@ -1982,6 +1988,7 @@ export function exportResidentsToXlsx(rows = [], filename = 'danh-sach-nhan-khau
     r.address || '',
     r.residence_type || '',
     r.residence_status || '',
+    r.system_entry_date ? formatDate(r.system_entry_date) : '',
     r.registration_date ? formatDate(r.registration_date) : '',
     r.expiry_date ? formatDate(r.expiry_date) : '',
     r.foreigner_category || '',
@@ -1991,6 +1998,11 @@ export function exportResidentsToXlsx(rows = [], filename = 'danh-sach-nhan-khau
     r.visa_expiry_date ? formatDate(r.visa_expiry_date) : '',
     r.subject_type === 'foreigner' && r.stay_duration_days !== null && r.stay_duration_days !== undefined
       ? r.stay_duration_days
+      : '',
+    r.subject_type === 'foreigner' &&
+    r.stay_duration_elapsed_days !== null &&
+    r.stay_duration_elapsed_days !== undefined
+      ? r.stay_duration_elapsed_days
       : '',
     r.validity_label || '',
     (r.validation_issues || []).map((i) => i.message).join(' | '),
@@ -2013,12 +2025,14 @@ export function exportResidentsToXlsx(rows = [], filename = 'danh-sach-nhan-khau
     { wch: 13 },
     { wch: 15 },
     { wch: 14 },
+    { wch: 14 },
     { wch: 16 },
     { wch: 12 },
     { wch: 16 },
     { wch: 14 },
     { wch: 18 },
     { wch: 16 },
+    { wch: 18 },
     { wch: 16 },
     { wch: 24 },
     { wch: 40 },

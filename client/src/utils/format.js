@@ -1,4 +1,5 @@
 import { FOREIGNER_STAY_GROUPS } from './constants.js';
+import { resolveExpectedEndDateIso } from './validation.js';
 
 export function formatDate(dateStr) {
   if (!dateStr) return '—';
@@ -177,17 +178,75 @@ export function classifyForeignerStayGroupClient(days) {
   return FOREIGNER_STAY_GROUPS[5];
 }
 
+export function extractDateIsoSimple(val) {
+  if (!val) return null;
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return null;
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return normalizeIsoSimple(val);
+}
+
+export function resolveSystemEntryDateClient(resident) {
+  if (!resident) return null;
+  return (
+    extractDateIsoSimple(resident.system_entry_date) ||
+    extractDateIsoSimple(resident.created_at) ||
+    normalizeIsoSimple(resident.registration_date) ||
+    normalizeIsoSimple(resident.entry_date) ||
+    null
+  );
+}
+
 export function computeForeignerStayDurationClient({
+  system_entry_date,
+  created_at,
   registration_date,
   entry_date,
+  actual_departure_date,
+  expected_stay_duration,
   expiry_date,
   residence_status,
 } = {}) {
-  const startIso = normalizeIsoSimple(registration_date) || normalizeIsoSimple(entry_date);
   const todayIso = getTodayIso();
-  const explicitEndIso = normalizeIsoSimple(expiry_date);
+  const startIso =
+    normalizeIsoSimple(system_entry_date) ||
+    extractDateIsoSimple(created_at) ||
+    normalizeIsoSimple(registration_date) ||
+    normalizeIsoSimple(entry_date) ||
+    todayIso;
+  const regOrStartIso = normalizeIsoSimple(registration_date) || startIso;
+  const actualEndIso = normalizeIsoSimple(actual_departure_date);
+  const expectedEndIso = resolveExpectedEndDateIso(expected_stay_duration, regOrStartIso);
+  const expiryEndIso = normalizeIsoSimple(expiry_date);
+
+  let explicitEndIso = null;
+  let endKind = null;
+  if (actualEndIso) {
+    explicitEndIso = actualEndIso;
+    endKind = 'actual_departure';
+  } else if (expectedEndIso) {
+    explicitEndIso = expectedEndIso;
+    endKind = 'expected_stay';
+  } else if (expiryEndIso) {
+    explicitEndIso = expiryEndIso;
+    endKind = 'expiry_date';
+  }
+
   const usedToday = !explicitEndIso && residence_status !== 'Đã chuyển đi';
   const endIso = explicitEndIso || (usedToday ? todayIso : null);
+  if (usedToday) endKind = 'today';
+
+  const elapsedEndIso =
+    residence_status === 'Đã chuyển đi' && actualEndIso && actualEndIso < todayIso
+      ? actualEndIso
+      : todayIso;
+  const elapsedDays = startIso
+    ? Math.max(0, Math.round((isoToUtcMs(elapsedEndIso) - isoToUtcMs(startIso)) / 86400000))
+    : null;
 
   if (!startIso || !endIso) {
     return null;
@@ -196,10 +255,6 @@ export function computeForeignerStayDurationClient({
   const diffDays = Math.max(0, Math.round((isoToUtcMs(endIso) - isoToUtcMs(startIso)) / 86400000));
   const ymd = calcCalendarYmdClient(startIso, endIso);
   const group = classifyForeignerStayGroupClient(diffDays);
-  const elapsedDays =
-    residence_status !== 'Đã chuyển đi' && startIso <= todayIso
-      ? Math.max(0, Math.round((isoToUtcMs(todayIso) - isoToUtcMs(startIso)) / 86400000))
-      : null;
 
   return {
     days: diffDays,
@@ -207,6 +262,7 @@ export function computeForeignerStayDurationClient({
     group,
     startIso,
     endIso,
+    endKind,
     usedToday,
     elapsedDays,
   };

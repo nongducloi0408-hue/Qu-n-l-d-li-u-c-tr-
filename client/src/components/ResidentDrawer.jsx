@@ -600,6 +600,12 @@ export default function ResidentDrawer({
                     </>
                   ) : null}
                   <div>
+                    <div className="detail-item-label">Ngày nhập máy</div>
+                    <div className="detail-item-val">
+                      {resident.system_entry_date ? formatDate(resident.system_entry_date) : '—'}
+                    </div>
+                  </div>
+                  <div>
                     <div className="detail-item-label">Ngày đến / Hạn tạm trú tại địa bàn</div>
                     <div className="detail-item-val">
                       {formatDate(resident.registration_date)} →{' '}
@@ -611,29 +617,45 @@ export default function ResidentDrawer({
                     <div className="detail-item-val">{resident.declaration_status || 'Đã khai báo'}</div>
                   </div>
                   <div style={{ gridColumn: '1 / -1' }}>
-                    <div className="detail-item-label">Thời gian cư trú &amp; Phân nhóm thời hạn</div>
+                    <div className="detail-item-label">Số ngày cư trú &amp; Phân nhóm thời hạn (từ Ngày nhập máy)</div>
                     <div
                       className="detail-item-val"
-                      style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 4 }}
+                      style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 }}
                     >
                       {resident.stay_duration_days !== null && resident.stay_duration_days !== undefined ? (
                         <>
-                          <span style={{ color: '#1B5E20', fontWeight: 700, fontSize: 14.5 }}>
-                            {resident.stay_duration_days} ngày
-                          </span>
-                          {(resident.is_stay_60_plus || Number(resident.stay_duration_days) >= 60) ? (
-                            <span className="badge badge-danger" style={{ fontWeight: 700 }}>
-                              ≥ 60 ngày
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                            <span>1) Số ngày cư trú:</span>
+                            <span style={{ color: '#1B5E20', fontWeight: 700, fontSize: 14.5 }}>
+                              {resident.stay_duration_days} ngày
                             </span>
-                          ) : null}
-                          <span>({resident.stay_duration_ymd_label})</span>
-                          {resident.stay_duration_group_label ? (
-                            <span className="badge badge-warning">{resident.stay_duration_group_label}</span>
-                          ) : null}
-                          {resident.stay_duration_elapsed_days !== null && !resident.stay_duration_used_today ? (
-                            <span style={{ fontSize: 12, color: '#546858', fontWeight: 500 }}>
-                              • Đã lưu trú đến hôm nay: {resident.stay_duration_elapsed_days} ngày
-                            </span>
+                            {(resident.is_stay_60_plus || Number(resident.stay_duration_days) >= 60) ? (
+                              <span className="badge badge-danger" style={{ fontWeight: 700 }}>
+                                ≥ 60 ngày
+                              </span>
+                            ) : null}
+                            <span>({resident.stay_duration_ymd_label})</span>
+                            {resident.stay_duration_group_label ? (
+                              <span className="badge badge-warning">{resident.stay_duration_group_label}</span>
+                            ) : null}
+                          </div>
+                          <div style={{ fontSize: 12.5, color: '#455a49', fontWeight: 400 }}>
+                            Mốc tính: <strong>{formatDate(resident.stay_duration_start)}</strong> →{' '}
+                            <strong>{formatDate(resident.stay_duration_end)}</strong>
+                            {resident.stay_duration_end_kind === 'actual_departure'
+                              ? ' (Ngày đi thực tế)'
+                              : resident.stay_duration_end_kind === 'expected_stay'
+                              ? ' (Thời gian dự kiến tạm trú tại CSLT)'
+                              : resident.stay_duration_used_today
+                              ? ' (Hôm nay)'
+                              : ' (Hạn tạm trú)'}
+                          </div>
+                          {resident.stay_duration_elapsed_days !== null &&
+                          resident.stay_duration_elapsed_days !== undefined ? (
+                            <div style={{ fontSize: 12.5, color: '#2b4731', fontWeight: 500 }}>
+                              2) Số ngày đã ở thực tế (từ Ngày nhập máy đến hôm nay):{' '}
+                              <strong>{resident.stay_duration_elapsed_days} ngày</strong>
+                            </div>
                           ) : null}
                         </>
                       ) : (

@@ -31,6 +31,7 @@ import {
   formatDate,
   getEditableAreas,
   getTodayIso,
+  resolveSystemEntryDateClient,
 } from '../utils/format.js';
 
 export default function ResidentFormModal({
@@ -68,6 +69,7 @@ export default function ResidentFormModal({
     address: resident?.address ?? defaultHousehold?.address ?? '',
     residence_type: resident?.residence_type ?? (initialSubject === 'foreigner' ? 'Tạm trú' : 'Tạm trú'),
     residence_status: resident?.residence_status ?? 'Đang cư trú',
+    system_entry_date: resident ? resolveSystemEntryDateClient(resident) || getTodayIso() : getTodayIso(),
     registration_date: resident?.registration_date ?? getTodayIso(),
     expiry_date:
       resident?.expiry_date ?? (isEdit ? '' : addDaysToIso(getTodayIso(), 180)),
@@ -707,6 +709,7 @@ export default function ResidentFormModal({
         ...form,
         area_id: Number(form.area_id),
         household_id: form.household_id ? Number(form.household_id) : null,
+        system_entry_date: form.system_entry_date || getTodayIso(),
         expiry_date: form.expiry_date || null,
         passport_expiry_date: form.passport_expiry_date || null,
         visa_issue_date: form.visa_issue_date || null,
@@ -1838,6 +1841,15 @@ export default function ResidentFormModal({
             </div>
 
             <div className="form-field">
+              <label className="form-label">Ngày nhập máy *</label>
+              <DateInput
+                required
+                value={form.system_entry_date || getTodayIso()}
+                onChange={(iso) => setForm({ ...form, system_entry_date: iso })}
+              />
+            </div>
+
+            <div className="form-field">
               <label className="form-label">Ngày đến *</label>
               <DateInput
                 required
@@ -1880,29 +1892,49 @@ export default function ResidentFormModal({
               }}
             >
               <div style={{ fontSize: 12, fontWeight: 700, color: '#9a5b00', marginBottom: 4 }}>
-                Tự động tính thời gian cư trú (Người nước ngoài)
+                Tự động tính số ngày cư trú (từ Ngày nhập máy)
               </div>
               {stayDuration ? (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', fontSize: 13 }}>
-                  <span>
-                    Tổng số ngày: <strong style={{ color: '#1B5E20', fontSize: 15 }}>{stayDuration.days} ngày</strong>
-                  </span>
-                  <span>•</span>
-                  <span>
-                    Quy đổi: <strong>{stayDuration.ymd.fullLabel}</strong>
-                  </span>
-                  <span>•</span>
-                  <span className="badge badge-warning">
-                    {stayDuration.group?.label}
-                  </span>
-                  <div style={{ width: '100%', fontSize: 11.5, color: '#647868' }}>
-                    Tính từ {formatDate(stayDuration.startIso)} đến {formatDate(stayDuration.endIso)}
-                    {stayDuration.usedToday ? ' (tính đến ngày hiện tại)' : ''}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                    <span>
+                      Số ngày cư trú:{' '}
+                      <strong style={{ color: '#1B5E20', fontSize: 15 }}>{stayDuration.days} ngày</strong>
+                    </span>
+                    {stayDuration.days >= 60 ? (
+                      <span className="badge badge-danger" style={{ fontWeight: 700 }}>
+                        ≥ 60 ngày
+                      </span>
+                    ) : null}
+                    <span>•</span>
+                    <span>
+                      Quy đổi: <strong>{stayDuration.ymd.fullLabel}</strong>
+                    </span>
+                    <span>•</span>
+                    <span className="badge badge-warning">{stayDuration.group?.label}</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: '#334e3a' }}>
+                    Tính từ Ngày nhập máy <strong>{formatDate(stayDuration.startIso)}</strong> →{' '}
+                    <strong>{formatDate(stayDuration.endIso)}</strong>
+                    {stayDuration.endKind === 'actual_departure'
+                      ? ' (Ngày đi thực tế)'
+                      : stayDuration.endKind === 'expected_stay'
+                      ? ' (Thời gian dự kiến tại CSLT)'
+                      : stayDuration.usedToday
+                      ? ' (tính đến ngày hiện tại)'
+                      : ' (Hạn tạm trú)'}
+                    {stayDuration.elapsedDays !== null && stayDuration.elapsedDays !== undefined ? (
+                      <>
+                        {' '}
+                        • Số ngày đã ở thực tế (đến hôm nay):{' '}
+                        <strong>{stayDuration.elapsedDays} ngày</strong>
+                      </>
+                    ) : null}
                   </div>
                 </div>
               ) : (
                 <div style={{ fontSize: 12.5, color: '#647868' }}>
-                  Nhập Ngày đến / Ngày nhập cảnh và Ngày hết hạn tạm trú để tự động tính số ngày cư trú.
+                  Nhập Ngày nhập máy và Hạn tạm trú / Ngày đi dự kiến để tự động tính số ngày cư trú.
                 </div>
               )}
             </div>
